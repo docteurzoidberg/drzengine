@@ -13,6 +13,10 @@ progress lands under *Unreleased* until the next one is cut.
   played, for lip-sync), both virtual with a silent default so existing implementations
   keep compiling; `IDrzSam` also gets a virtual destructor. `Say()` is documented as
   queueing without blocking.
+- `IDrzSam::GetCurrentText()`, `GetUtteranceId()` and `Hold(bool)`: a subtitle can
+  display the sentence the voice is playing straight from the voice's queue, and hold
+  the voice on that sentence until the text has been typed out and read. Virtual with
+  idle defaults.
 
 ### Fixed
 - `DrzEngine_PGE::GetKey()` reported keystrokes typed into the PGE console (F1) as app

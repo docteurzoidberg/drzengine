@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace drz {
@@ -28,6 +29,22 @@ class IDrzSam
     /// drive a mouth: sampled once per frame, already latency-compensated by
     /// the implementation when it can.
     virtual float GetLevel() { return 0.0f; }
+
+    /// Text of the sentence being spoken, or kept current by Hold(); empty
+    /// when idle. Lets a subtitle show exactly what the voice is saying
+    /// instead of keeping a queue of its own.
+    virtual std::string GetCurrentText() { return ""; }
+
+    /// Incremented each time a sentence starts playing, 0 before the first.
+    /// Distinguishes two consecutive identical sentences.
+    virtual uint32_t GetUtteranceId() { return 0; }
+
+    /// While true the voice finishes the current sentence but does not move
+    /// on to the next one: GetCurrentText() keeps returning it and the queue
+    /// waits. A subtitle holds until its text has been typed out and read.
+    /// Call it every frame: a hold is a lease, and an implementation may let
+    /// it lapse when it stops being renewed (the holder's page went away).
+    virtual void Hold(bool hold) {}
 };
 
 } // namespace
