@@ -8,9 +8,9 @@ platform + renderer.
 
 Target hardware is small and slow (Raspberry Pi Zero, 320x240-ish screens, buildroot
 rootfs). The real consumer is `/home/drzoid/dev/vanassistant`, which pulls this repo in
-with `add_subdirectory()` — see *Consumer* below. `README.md` still says
-"tmp-refacto-drzengine": this repo is the reusable part being extracted from vanassistant,
-and the extraction is not finished.
+with `add_subdirectory()` — see *Consumer* below. This repo is the reusable part extracted
+from vanassistant; `0.1.0` (2026-09-12) is the first tagged state. `README.md` is the
+user-facing build/integration guide, this file holds what an agent needs beyond it.
 
 ## Build
 
@@ -80,6 +80,12 @@ the whole Adafruit-GFX-style glyph rasteriser (`_drawChar`/`_writeChar`/`_getTex
 `DrzEngine_PGE::DrawText` deliberately delegates to `DrzGraphics::DrawText` rather than to
 `olc::PixelGameEngine::DrawString`. Text does nothing until the app has called `LoadFont`
 + `SetFont`.
+
+`IDrzGraphics::GetPixelBuffer()` is the one deliberate hole in the abstraction: an optional
+flat `Color*` to the backend's draw target (default `nullptr`), which `GFX3D`'s flat-span
+rasteriser writes through directly to skip the per-pixel virtual `DrawPixel`.
+`DrzEngine_PGE` implements it, only while the draw target is exactly screen-sized, and the
+direct path ignores `SetPaintMode` — do not route anything else through that pointer.
 
 **`DrawText(text, x, y)` takes the top-left of the line box, not the baseline** (since
 2026-09-12; the private `_drawChar`/`_getTextBounds` helpers still speak Adafruit baseline,
@@ -158,13 +164,15 @@ There are two, and they overlap. Know which one you are touching:
   header. Both work — match the file you are editing.
 - Doxygen `/** @brief ... */` on classes; plain `//` comments elsewhere. Comment density is
   low; do not add narration.
-- Formatting is LLVM clang-format (2-space indent, 80 columns) — that is what the pending
-  diff on `DrzGraphics.h` and `Widget.cpp` is. There is no `.clang-format` file, so
-  `clang-format -i` uses LLVM defaults, which matches. **Only format files you actually
-  changed**, and never `include/olcPixelGameEngine.h` or `lib/fb/**`.
-- Interface changes are breaking changes for vanassistant (`IDrzSam::Setup()` just became
-  `IDrzSam::Say(std::string)` in the working tree). When you touch an `IDrz*.h`, say so
-  explicitly and check the consumer.
+- Formatting is LLVM clang-format (2-space indent, 80 columns). There is no
+  `.clang-format` file, so `clang-format -i` uses LLVM defaults, which matches. **Only
+  format files you actually changed**, and never `include/olcPixelGameEngine.h` or
+  `lib/fb/**`.
+- Interface changes are breaking changes for vanassistant (recent examples:
+  `IDrzSam::Setup()` → `IDrzSam::Say(std::string)`, `DrawText` taking the top of the line
+  box). When you touch an `IDrz*.h`, say so explicitly and check the consumer
+  (`/check-consumer`). vanassistant's `CLAUDE.md` asks for a `checkpoint` tag in **both**
+  repos before a batch of changes the user will validate visually — do that here too.
 
 ## Changelog
 
@@ -247,18 +255,24 @@ same arguments submit identical geometry and are directly comparable.
 **Run-to-run spread of the frame median is ~3% at the default 1000 frames (~8% at 240).
 A delta under 3% is not a result.** `--compare` labels those `(noise)`.
 
-Baseline on x86_64 at `-O2`, J7 body (1456 triangles submitted, ~522 rasterised after
-culling), 2026-09-10:
+Reference numbers on x86_64 at `-O2`, J7 body (1456 triangles submitted, ~522 rasterised
+after culling), 320x240 — the app's real resolution. **Take a fresh baseline before
+measuring**; these are here to know the order of magnitude, not to compare against:
 
-- 320x240 (the app's real resolution): median 0.36 ms, ~2600 FPS, 9578 px/frame.
-- A resolution sweep from 160x120 to 800x600 splits that into **~0.22 ms of fixed geometry
-  cost** (transform, cull, clip) and **~0.019 us/pixel** of fill. At 320x240 the pipeline is
-  therefore roughly **55% geometry / 45% fill** — optimising the rasteriser alone cannot win
-  more than half the frame.
+| Date | State | Frame mean | Split |
+| --- | --- | --- | --- |
+| 2026-09-10 | first measurement | 0.318 ms (~3150 FPS, 9578 px/frame) | 0.159 ms geometry + ~13.7 ns/px |
+| 2026-09-11 | `a85e0ef` (clipper, culling, no-alloc viewport clip, flat spans), −28.6% | 0.227 ms (~4400 FPS) | 0.097 ms + ~12.2 ns/px |
+| 2026-09-12 | `GetPixelBuffer()` in `DrzEngine_PGE` (`5d25b9b`), `--direct` | 0.211 ms | — |
+
+- Geometry (transform, cull, clip) and fill weigh about the same at 320x240 — optimising
+  the rasteriser alone cannot win more than half the frame.
 - Lighting is free (0.293 vs 0.297 ms without it, inside the noise). Do not spend effort
   there.
 - Dropping `RENDER_CULL_CW` takes the frame from 0.293 to 0.703 ms for only 37% more pixels:
   the cost is the extra triangles going through transform and clipping, not fill.
+- Every optimisation so far was proven pixel-identical with `gfx3d-bench --verify` (and on
+  the app's pages with vanassistant's `widgetbench --verify`). Keep doing that.
 
 These numbers are x86_64. The real target is a Pi Zero W; the bench is single-platform for
 now, so do not extrapolate a desktop win to the embedded build without measuring there.
@@ -287,7 +301,14 @@ cmake --build <scratch>/va -j$(nproc)
 ## Where things stand
 
 `CHANGELOG.md` is the current record — read it rather than trusting a summary here. The
-short version: the `GFX3D` pipeline landed, `IDrzSam::Setup()` became `Say(std::string)`,
-and the framebuffer backend got a first pass of optimisation. `DisplayFrame()` copying the
-frame pixel by pixel is the largest remaining performance item; the *Known issues* section
-of the changelog lists the rest.
+short version as of `0.1.0` (2026-09-12): the `GFX3D` pipeline landed and vanassistant
+renders through it, `DrawText` takes the top of the line box (`docs/text-rendering.md`),
+`GetFontAscent()`, `Model::color` and `GetPixelBuffer()` exist, `IDrzSam::Setup()` became
+`Say(std::string)`, and the framebuffer backend got a first pass of optimisation.
+`DisplayFrame()` copying the frame pixel by pixel is the largest remaining performance
+item; the *Known issues* section of the changelog lists the rest. Nothing here is measured
+on the Pi yet.
+
+A CAN-bus transport (`IDrzCan`, SLCAN binding) is being planned in
+`vanassistant/docs/plan-migration-canbus.md`; no code lands in this repo for it until that
+spec is frozen.
