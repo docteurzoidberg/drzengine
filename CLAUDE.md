@@ -278,6 +278,11 @@ These numbers are x86_64. The real target is a Pi Zero W; the bench is single-pl
 now, so do not extrapolate a desktop win to the embedded build without measuring there.
 vanassistant carries a `vanassistant-gfx3d-bench` skill with the same protocol.
 
+The framebuffer/Pi work is planned in `docs/plan-optimisation-pi-fb.md` (progression
+table, batches, pending decisions, measurement table). Read it before touching
+`FramebufferPlatform.h`, the 2D primitives in `DrzEngine_PGE`, or `GetPixelBuffer()`, and
+update its table and journal as items land.
+
 ## Consumer: vanassistant
 
 `/home/drzoid/dev/vanassistant` does `add_subdirectory(/home/drzoid/dev/drzengine ...)`,

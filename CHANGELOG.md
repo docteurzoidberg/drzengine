@@ -9,6 +9,10 @@ progress lands under *Unreleased* until the next one is cut.
 ## [Unreleased]
 
 ### Added
+- `docs/plan-optimisation-pi-fb.md` — the optimisation plan for the framebuffer backend
+  on the Pi Zero W (measurement tooling first, then `DisplayFrame()`, the 2D primitives,
+  the 3D pipeline on VFPv2, and the system side: CPU governor, framebuffer depth, vsync).
+  Nothing is measured on target yet; the plan starts there.
 - `IDrzSam::IsSpeaking()` and `IDrzSam::GetLevel()` (0..1 level of the voice being
   played, for lip-sync), both virtual with a silent default so existing implementations
   keep compiling; `IDrzSam` also gets a virtual destructor. `Say()` is documented as
