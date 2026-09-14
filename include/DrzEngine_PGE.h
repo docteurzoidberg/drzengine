@@ -33,14 +33,15 @@ class PixelGameEngineApp : public olc::PixelGameEngine
 
     bool OnUserUpdate(float fElapsedTime) override
     {
-      // Q: exit the app
-      if(GetKey(olc::Key::Q).bPressed) {
-        exit(0);
-      }
-
-      // F1: show console
-      if(GetKey(olc::Key::F1).bPressed) {
-        ConsoleShow(olc::Key::ESCAPE, false);
+      // Q: exit the app; F1: show console. Neither while the console is
+      // open, its keystrokes are text (a "q" typed there must not quit).
+      if(!IsConsoleShowing()) {
+        if(GetKey(olc::Key::Q).bPressed) {
+          exit(0);
+        }
+        if(GetKey(olc::Key::F1).bPressed) {
+          ConsoleShow(olc::Key::ESCAPE, false);
+        }
       }
 
       // Called once per frame

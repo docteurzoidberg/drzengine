@@ -8,6 +8,19 @@ progress lands under *Unreleased* until the next one is cut.
 
 ## [Unreleased]
 
+### Added
+- `IDrzSam::IsSpeaking()` and `IDrzSam::GetLevel()` (0..1 level of the voice being
+  played, for lip-sync), both virtual with a silent default so existing implementations
+  keep compiling; `IDrzSam` also gets a virtual destructor. `Say()` is documented as
+  queueing without blocking.
+
+### Fixed
+- `DrzEngine_PGE::GetKey()` reported keystrokes typed into the PGE console (F1) as app
+  inputs — the page under the console reacted to every letter. It now returns an idle
+  button while `IsConsoleShowing()`; the hard-coded `Q` (quit) and `F1` keys of the
+  engine loop are ignored in the same state, so typing a "q" in the console no longer
+  exits the app.
+
 ## [0.1.0] - 2026-09-12
 
 First tagged state of the extraction: GFX3D pipeline, framebuffer backend, top-of-line-box

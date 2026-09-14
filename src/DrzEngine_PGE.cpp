@@ -110,8 +110,13 @@ void DrzEngine_PGE::SetTitle(const std::string& title) {
 #pragma region IDrzInputs
 
 HardwareButton DrzEngine_PGE::GetKey(Key key) {
+  HardwareButton hwButton = {false, false, false};
+  // While the console (F1) is open the keystrokes are text for it, not
+  // inputs for the app: PGE keeps reporting them, so hide them here.
+  if (pge->IsConsoleShowing()) {
+    return hwButton;
+  }
   auto button = pge->GetKey(static_cast<olc::Key>((int)key));
-  HardwareButton hwButton;
   hwButton.isPressed = button.bPressed;
   hwButton.isReleased = button.bReleased;
   hwButton.isHeld = button.bHeld;
