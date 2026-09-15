@@ -8,11 +8,12 @@ progress lands under *Unreleased* until the next one is cut.
 
 ## [Unreleased]
 
+Everything below the plan entry is the first batch of that plan (`checkpoint-beforefbplan`
+tags the state before it, in both repos). **None of it is measured on the Pi yet**: the
+2D work is proven bit-identical on x86, the framebuffer work is proven on x86 for the
+conversion only — its device side is untested until the Pi is back on the network.
+
 ### Added
-- `docs/plan-optimisation-pi-fb.md` — the optimisation plan for the framebuffer backend
-  on the Pi Zero W (measurement tooling first, then `DisplayFrame()`, the 2D primitives,
-  the 3D pipeline on VFPv2, and the system side: CPU governor, framebuffer depth, vsync).
-  Nothing is measured on target yet; the plan starts there.
 - `IDrzSam::IsSpeaking()` and `IDrzSam::GetLevel()` (0..1 level of the voice being
   played, for lip-sync), both virtual with a silent default so existing implementations
   keep compiling; `IDrzSam` also gets a virtual destructor. `Say()` is documented as
@@ -21,6 +22,35 @@ progress lands under *Unreleased* until the next one is cut.
   display the sentence the voice is playing straight from the voice's queue, and hold
   the voice on that sentence until the text has been typed out and read. Virtual with
   idle defaults.
+- `docs/plan-optimisation-pi-fb.md` — the optimisation plan for the framebuffer backend
+  on the Pi Zero W (measurement tooling first, then `DisplayFrame()`, the 2D primitives,
+  the 3D pipeline on VFPv2, and the system side: CPU governor, framebuffer depth, vsync).
+  Nothing is measured on target yet; the plan starts there. (`e55ff0c`)
+- **`DRZENGINE_FRAME_STATS` CMake option** (default OFF) and `include/DrzFrameStats.h`:
+  the framebuffer backend prints to stderr every 5 s the per-frame averages of the
+  application's `Update`, the wait for vsync and the copy to the device, plus the CPU
+  time per frame those add up to. With vsync on, the FPS is the display's refresh rate
+  whatever the rendering costs, so this is the number to optimise on the Pi. The define
+  is `PUBLIC` on `drzenginepgefb` because the timed code is inline in `DrzEngine_PGE.h`.
+- `DRZENGINE_FB_NO_VSYNC=1` in the environment makes the framebuffer backend present
+  without waiting for vsync — for measuring the CPU cost of a frame without the
+  quantisation to the refresh period, and for devices whose `FBIO_WAITFORVSYNC` misbehaves.
+
+### Changed
+- **`IDrzGraphics::GetPixelBuffer()` on `DrzEngine_PGE` returns `nullptr` outside the
+  `NORMAL` paint mode.** The direct path cannot honour `MASK`/`ALPHA`, and until now the
+  3D rasteriser's flat spans silently ignored `SetPaintMode`; they now fall back to
+  `DrawPixel`, which honours it. That makes the pointer safe for any caller, and the
+  glyph rasteriser now uses it (see *Performance*). No page in vanassistant renders 3D
+  outside `NORMAL`, so nothing changes on screen.
+- The framebuffer backend (`include/FramebufferPlatform.h`) no longer presents through
+  fbgraphics: fbg still opens `/dev/fb0`, reads its geometry and maps it, but its
+  back/display buffers, `fbg_draw` and `fbg_flip` are unused. `DrawDecal` is a no-op
+  (decals never reached the screen on this backend — they were plotted into fbg's buffer
+  after the frame had been copied out of it — and nothing draws any).
+- The framebuffer backend waits for vsync itself (`FBIO_WAITFORVSYNC` on the device fd),
+  once per frame before writing, and stops trying after the first failing ioctl
+  (a DRM framebuffer, for instance) instead of failing silently every frame.
 
 ### Fixed
 - `DrzEngine_PGE::GetKey()` reported keystrokes typed into the PGE console (F1) as app
@@ -28,6 +58,51 @@ progress lands under *Unreleased* until the next one is cut.
   button while `IsConsoleShowing()`; the hard-coded `Q` (quit) and `F1` keys of the
   engine loop are ignored in the same state, so typing a "q" in the console no longer
   exits the app.
+- **Framebuffer output was darkened by one LSB on every non-zero channel**: the old
+  `DisplayFrame()` blended each pixel through `fbg_pixela` with `a = 255`, i.e.
+  `255 * c >> 8 = c - 1`. The direct conversion writes the exact colour.
+- **The framebuffer showed the previous frame.** `fbg_draw` copies fbg's *display* buffer
+  and `fbg_flip` swaps afterwards, so every frame reached the screen one `DisplayFrame()`
+  late — two frames of latency with vsync. The frame just rendered is presented now.
+- A 32 bpp device that reports an alpha channel (`transp.length > 0`) gets it written
+  opaque; the old path left it at whatever `fbg_pixela` blended, which a Pi without
+  `framebuffer_ignore_alpha=1` composites away.
+
+### Performance
+
+All of this is lot 1 and lot 2 of `docs/plan-optimisation-pi-fb.md`. x86 figures are
+sanity checks only — the target is an ARM1176 where per-pixel virtual calls and extra
+memory passes weigh far more — and every 2D change is proven bit-identical:
+`widgetbench --verify` on `menu | road | park` against recordings taken before the
+change, plus a 4000-case randomised comparison of the new paths against PGE's own
+`FillRect`/`DrawSprite`/`DrawPartialSprite`/`DrawLine`/`DrawRect` in all three paint
+modes with primitives straddling every edge of the target (0 mismatches).
+
+- **`LinuxFBGRenderer::DisplayFrame()` converts the draw target straight into the mapped
+  framebuffer, in one pass.** It used to make three per pixel: `GetPixel` with its bounds
+  checks, a non-inlinable `fbg_pixela` call doing a read-modify-write blend, then fbg's
+  own 24→16 bpp conversion byte by byte into write-combined memory. Now: one 32-bit read,
+  a shift/or pack, one 16-bit (paired into 32-bit) or 32-bit write, no read of the
+  device, no intermediate buffer, no `gettimeofday` per frame. The converter is chosen
+  once from the device's reported depth and channel offsets (RGB565 and XRGB/ARGB8888
+  fast paths, generic shifts otherwise) and is verified on x86 against a per-channel
+  reference for seven layouts, aligned and unaligned rows, odd and even widths.
+  **Unmeasured on the Pi**; the plan's estimate is 5–7 ms → under 1 ms per frame at
+  320×240.
+- **`DrzEngine_PGE::FillRect`, `DrawSprite`, `DrawPartialSprite`, `DrawLine` (axis-aligned)
+  and `DrawRect` no longer go through one virtual `Draw()` per pixel, column by column.**
+  PGE iterates `x` outside and `y` inside — every pixel 1280 bytes from the previous one
+  at 320 wide — and tests the paint mode and the bounds per pixel. The new paths clip
+  once, then work row by row: `std::fill`/`std::copy` in `NORMAL`, a per-pixel `a == 255`
+  test in `MASK`, and PGE's own float blend, copied verbatim, in `ALPHA`. `CUSTOM` mode
+  and non-`NORMAL` sprite sampling stay with PGE. x86 sanity figure: the `road` page
+  (sprites in `MASK`, one-pixel `FillRect` spans in `ALPHA`) 0.197 → 0.063 ms.
+- **Glyphs are written through `GetPixelBuffer()`** when the backend hands it out: one
+  virtual call per glyph instead of two per pixel (`DrawPixel` → `pge->Draw` →
+  `SetPixel`). Text-heavy pages (`assistant`) are the ones to watch on the Pi.
+- `PixelGameEngineApp` is `final`, so the remaining `pge->Draw()` calls can be
+  devirtualised (its definition is in the same translation unit); `DrawPixel` passes the
+  32-bit colour through instead of rebuilding it from four components.
 
 ## [0.1.0] - 2026-09-12
 
@@ -256,7 +331,6 @@ trade accuracy for speed.
   directory-scoped. Configure one backend per build directory. See `CLAUDE.md`.
 - `include/gfx3d.h` does not compile with `EXPORT_TRIANGLES` defined — stray brace in
   `Model::_loadTris`.
-- `PipeLine::Render` allocates per frame, and a `std::list` per triangle, in the clipping
-  path.
-- `LinuxFBGRenderer::DisplayFrame()` copies the frame one pixel at a time through a
-  non-inlinable call, with a pointless (and slightly darkening) alpha blend.
+- `PipeLine::Render` no longer allocates per frame (fixed in `a85e0ef`, two stack buffers
+  replaced the per-triangle `std::list`); this entry had outlived its fix.
+- `LinuxFBGRenderer::DisplayFrame()` — fixed in *Unreleased* above (direct conversion).

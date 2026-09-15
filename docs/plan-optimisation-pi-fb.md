@@ -36,20 +36,21 @@
 
 | #   | Élément                                                        | Lot | Dépôt        | État       |
 | --- | -------------------------------------------------------------- | --- | ------------ | ---------- |
-| 0.1 | Instrumentation de frame (`DRZENGINE_FRAME_STATS`)              | 0   | drzengine    | ⏳ à faire |
+| 0.1 | Instrumentation de frame (`DRZENGINE_FRAME_STATS`)              | 0   | drzengine    | 🔧 appliqué (2026-09-15, non exécuté sur cible) |
 | 0.2 | `widgetbench` / `gfx3dbench` cross-compilés pour le Pi         | 0   | vanassistant | ⏳ à faire |
 | 0.3 | Micro-banc `fb-present-bench` (chemin de présentation seul)    | 0   | vanassistant | ⏳ à faire |
 | 0.4 | Relevé système sur cible (gouverneur, bpp, vsync, fréquence)   | 0   | —            | ⏳ à faire |
-| 1.1 | `DisplayFrame()` : conversion directe RGBA → fb, sans fbg      | 1   | drzengine    | ⏳ à faire |
-| 1.2 | Vsync explicite, mesurable, désactivable                       | 1   | drzengine    | ⏳ à faire |
-| 1.3 | Page flipping (`FBIOPAN_DISPLAY`) ou tampon intermédiaire      | 1   | drzengine    | ⏳ décision |
+| 0.5 | Harnais QEMU `raspi0` (test fonctionnel FB sans le Pi)          | 0   | vanassistant | ✅ 2026-09-15 (`va_qemu.sh`, skill `vanassistant-qemu`) |
+| 1.1 | `DisplayFrame()` : conversion directe RGBA → fb, sans fbg      | 1   | drzengine    | 🔧 appliqué, validé sous QEMU `raspi0` (bcm2708_fb RGB565, image correcte) ; reste le Pi réel |
+| 1.2 | Vsync explicite, mesurable, désactivable                       | 1   | drzengine    | 🔧 appliqué (l'ioctl passe sous QEMU mais n'y bloque pas ; l'attente réelle reste à voir sur le Pi) |
+| 1.3 | Page flipping (`FBIOPAN_DISPLAY`) ou tampon intermédiaire      | 1   | drzengine    | ⏳ décision (variante (c) en place, voir §5.3) |
 | 1.4 | Retrait de `lib/fb` (fbgraphics)                               | 1   | drzengine    | ⏳ décision |
-| 2.0 | `GetPixelBuffer()` nul hors mode `NORMAL`                      | 2   | drzengine    | ⏳ à faire |
-| 2.1 | `FillRect` : spans ligne par ligne (`NORMAL`, `MASK`, `ALPHA`)  | 2   | drzengine    | ⏳ à faire |
-| 2.2 | `DrawSprite` / `DrawPartialSprite` : blit ligne par ligne      | 2   | drzengine    | ⏳ à faire |
-| 2.3 | Texte : `_drawChar` par le tampon de pixels                    | 2   | drzengine    | ⏳ à faire |
-| 2.4 | `DrawLine` / `DrawRect` : segments horizontaux et verticaux    | 2   | drzengine    | ⏳ à faire |
-| 2.5 | `PixelGameEngineApp final`, `DrawPixel` sans reconstruction     | 2   | drzengine    | ⏳ à faire |
+| 2.0 | `GetPixelBuffer()` nul hors mode `NORMAL`                      | 2   | drzengine    | 🔧 appliqué (`--verify` identique) |
+| 2.1 | `FillRect` : spans ligne par ligne (`NORMAL`, `MASK`, `ALPHA`)  | 2   | drzengine    | 🔧 appliqué (`--verify` + 4000 cas vs PGE) |
+| 2.2 | `DrawSprite` / `DrawPartialSprite` : blit ligne par ligne      | 2   | drzengine    | 🔧 appliqué (`--verify` + 4000 cas vs PGE) |
+| 2.3 | Texte : `_drawChar` par le tampon de pixels                    | 2   | drzengine    | 🔧 appliqué (`--verify` identique) |
+| 2.4 | `DrawLine` / `DrawRect` : segments horizontaux et verticaux    | 2   | drzengine    | 🔧 appliqué (`--verify` + 4000 cas vs PGE) |
+| 2.5 | `PixelGameEngineApp final`, `DrawPixel` sans reconstruction     | 2   | drzengine    | 🔧 appliqué |
 | 3.1 | Baseline `gfx3dbench` sur le Pi, découpage géométrie / remplissage | 3 | —          | ⏳ à faire |
 | 3.2 | Divisions et `sqrtf` sur VFPv2 dans le chemin par triangle      | 3   | drzengine    | ⏳ à faire |
 | 3.3 | Scène 3D du menu : fréquence de rendu, profondeur locale       | 3   | vanassistant | ⏳ décision |
@@ -65,6 +66,18 @@ journal).
 Ordre : lot 0 (tout), puis 4.1 tout de suite (une ligne, sans code), puis
 lot 1 → lot 2 → lot 3. Les décisions 4.2 et 4.3 se prennent avec les chiffres
 du lot 1 en main.
+
+**État au 2026-09-15** : le Pi n'étant pas sur le réseau, tout ce qui se
+prouve sans lui a été appliqué en un seul lot (0.1, 1.1, 1.2, 2.0-2.5), état
+précédent taggé `checkpoint-beforefbplan` dans les deux dépôts. À la
+reconnexion du Pi, dans l'ordre : 0.4 (relevé système), 4.1 (gouverneur),
+lancer le binaire `-DDRZENGINE_FRAME_STATS=ON` par ssh et lire la ligne
+`drzengine frame stats`, contrôle visuel des quatre pages (couleurs : plus
+d'assombrissement d'un LSB ; latence : une frame de moins), puis 0.2/0.3
+pour avoir des chiffres avant/après par page. Si l'écran est noir ou faux :
+`git reset --hard checkpoint-beforefbplan` dans les deux dépôts, et lire la
+ligne `PGE Framebuffer: ... bpp, ... layout` de stdout — elle dit quel
+convertisseur a été choisi (§5.1).
 
 ---
 
@@ -320,6 +333,20 @@ si le vsync bloque réellement. D'où le lot 0.
 - **Livre** : la part réelle de 2.1 dans la frame, et une comparaison A/B
   propre pour les décisions 1.3 et 4.2.
 
+### 0.5 Harnais QEMU `raspi0` — en place
+
+Sans le Pi, la version framebuffer se teste fonctionnellement sous
+`qemu-system-arm -M raspi0` : l'image Buildroot complète démarre, le vrai
+pilote `bcm2708_fb` du noyau expose un fb 320×240 16 bpp RGB565 identique à
+celui du Pi, et l'écran émulé se capture en PNG par le moniteur QEMU.
+Côté vanassistant : `.claude/scripts/va_qemu.sh` (`build | image | headless |
+run | all`) et la skill `vanassistant-qemu`, qui liste les pièges de `raspi0`
+(pas de firmware donc `config.txt` ignoré, oops `bcm2835-power` à
+blacklister, console sur `ttyAMA1`, tick timer perdu sans `-icount`).
+**Aucune valeur de performance** n'en sort : émulation TCG à horloge
+synthétique. Ce que ça prouve : que le device s'ouvre, quelle disposition le
+convertisseur choisit, que l'image est juste et que l'app vit.
+
 ### 0.4 Relevé système sur cible
 
 À exécuter sur `pizerodev` **et** sur l'image Buildroot, et consigner au §11 :
@@ -402,6 +429,14 @@ Deux implémentations de 1.1, à départager par `fb-present-bench` :
 
 Recommandation : viser (a), garder (b) comme repli automatique si
 `FBIOPUT_VSCREENINFO` échoue.
+
+**En place depuis le 2026-09-15 : variante (c)**, la plus simple — attendre le
+vsync, puis convertir directement dans l'unique page visible, du haut vers le
+bas. Les lignes sont écrites plus vite que le balayage ne les lit (< 1 ms
+estimée pour 153 Ko contre 16 ms de balayage), donc pas de déchirure
+attendue sur une seule page ; à confirmer à l'œil sur le Pi. (a) et (b)
+restent des candidats si (c) déchire ou si le fb DRM de `pizerodev` ne
+supporte pas le vsync.
 
 ### 1.4 Retrait de `lib/fb` — décision D1
 
@@ -613,7 +648,41 @@ Relevé système (0.4) :
 
 ## 12. Journal
 
-- **2026-09-14** — Rédaction du plan. Lecture du chemin de présentation
+- **2026-09-15** — Premier lot appliqué sans le Pi (hors réseau), état
+  précédent taggé `checkpoint-beforefbplan` (drzengine `e55ff0c`, vanassistant
+  `0dc75f6`). Baselines x86 (`widgetbench --dump/--json`, `gfx3dbench`)
+  prises sur le binaire reconstruit au checkpoint. Appliqué : 0.1
+  (`DRZENGINE_FRAME_STATS`, `include/DrzFrameStats.h`), 1.1 + 1.2
+  (`FramebufferPlatform.h` : conversion directe, vsync explicite,
+  `DRZENGINE_FB_NO_VSYNC`, décals no-op, clear initial déplacé dans
+  `CreateDevice` car PGE n'appelle jamais `PrepareDevice` sur une plateforme
+  custom), 2.0-2.5 (`DrzEngine_PGE.cpp`, `DrzGraphics.cpp`). Preuves :
+  `widgetbench --verify` identique sur `menu | road | park` ; programme
+  d'équivalence 4000 cas (FillRect, sprites partiels/entiers, lignes, rects ×
+  NORMAL/MASK/ALPHA, coordonnées débordant chaque bord) contre les routines
+  PGE d'origine : 0 écart ; convertisseur fb testé contre une référence par
+  canal sur 7 dispositions (RGB565, ARGB/XRGB8888, BGR565, RGB888, RGBX/RGBA)
+  alignées ou non, largeurs paires/impaires : 0 écart ; `Pack565` identique à
+  l'empaquetage de `fbg_fbdevDraw`. Compile : lib FB x86 avec/sans stats,
+  `test_drzengine_pgefb`, vanassistant `LINUX_X11`, `LINUX_FB`, et `PI_FB`
+  cross-compilé (ARM, `-O2 -march=armv6 -mfpu=vfp`, define des stats vu par
+  l'app). Chiffres x86 (contrôle seulement, pas la cible) : `road`
+  0,197 → 0,063 ms, `menu`/`park` bruit, `assistant` −3,9 %. Rien de mesuré
+  sur ARM. Constat de lecture : `PrepareDevice()` n'a jamais été appelé sur
+  cette plateforme, le « clear des deux pages » de `48ae37e` ne tournait pas
+  (le `memset` de `fbg_fbdevSetup` faisait le travail).
+- **2026-09-15 (suite)** — Harnais QEMU (0.5). L'image Buildroot démarre
+  sous `raspi0` après trois réglages (fb 320×240 par paramètres noyau,
+  `initcall_blacklist=bcm2835_power_driver_init`, `console=ttyAMA1`) ; le
+  binaire BUILDROOT du jour (stats ON) injecté par `debugfs` s'exécute :
+  `PGE Framebuffer: 320x240 16 bpp, RGB565, line 640 bytes, vsync on`, page
+  `road` correcte à l'écran (route `ALPHA`, J7 `MASK`, boussole, chiffres,
+  texte), animation vivante. Un gel intermittent (invité endormi dans
+  `cpu_v6_do_idle`, IRQ masquées) a été attribué à l'émulateur, pas au code :
+  l'ancien binaire d'août gèle de même (2 runs sur 3) ; `-icount shift=auto`
+  le supprime (3/3 runs complets). 1.1 passe donc de « device non testé » à
+  « validé sous émulation » ; il reste le Pi réel pour le vsync bloquant, la
+  déchirure éventuelle (§5.3) et toute mesure. Lecture du chemin de présentation
   (`FramebufferPlatform.h`, `fbgraphics.c`, `fbg_fbdev.c`), des primitives PGE,
   de la configuration Buildroot et du noyau ; `widgetbench --frames 500` sur
   x86 pour la répartition par page. Constats non mesurés mais établis par

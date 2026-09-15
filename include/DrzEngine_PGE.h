@@ -14,6 +14,8 @@
 
 #include <olcPixelGameEngine.h>
 
+#include <DrzFrameStats.h>
+
 #include <chrono>
 
 namespace drz {
@@ -21,7 +23,7 @@ namespace drz {
 /***
  * @brief PixelGameEngineApp is the private wrapper class for olc::PixelGameEngine
 */
-class PixelGameEngineApp : public olc::PixelGameEngine
+class PixelGameEngineApp final : public olc::PixelGameEngine
 {
   public:
     bool OnUserCreate() override
@@ -45,7 +47,13 @@ class PixelGameEngineApp : public olc::PixelGameEngine
       }
 
       // Called once per frame
+#ifdef DRZENGINE_FRAME_STATS
+      const auto t0 = FrameStats::clock::now();
       DrzEngine::Loop(fElapsedTime);
+      FrameStats::Get().app.Add(FrameStats::Ms(t0));
+#else
+      DrzEngine::Loop(fElapsedTime);
+#endif
       return true;
     }
 
@@ -114,10 +122,13 @@ class DrzEngine_PGE : public IDrzGraphics, public IDrzInputs, public IDrzEngine
     int GetScreenWidth() override { return width; }
     int GetScreenHeight() override { return height; }
 
-    // The 3D rasteriser fills opaque flat spans through this instead of one
-    // DrawPixel call per pixel. Only handed out when the draw target has the
-    // row pitch the caller assumes.
+    // The 3D rasteriser and the glyph rasteriser write opaque pixels through
+    // this instead of one DrawPixel call per pixel. Only handed out when the
+    // draw target has the row pitch the caller assumes, and only in NORMAL
+    // paint mode: a direct write cannot honour MASK/ALPHA, so callers fall
+    // back to DrawPixel (which does) whenever the app has changed the mode.
     Color* GetPixelBuffer() override {
+      if (pge->GetPixelMode() != olc::Pixel::NORMAL) return nullptr;
       olc::Sprite* target = pge->GetDrawTarget();
       if (target == nullptr || target->width != width || target->height != height) return nullptr;
       return reinterpret_cast<Color*>(target->GetData());

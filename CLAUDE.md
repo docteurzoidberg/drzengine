@@ -83,9 +83,20 @@ the whole Adafruit-GFX-style glyph rasteriser (`_drawChar`/`_writeChar`/`_getTex
 
 `IDrzGraphics::GetPixelBuffer()` is the one deliberate hole in the abstraction: an optional
 flat `Color*` to the backend's draw target (default `nullptr`), which `GFX3D`'s flat-span
-rasteriser writes through directly to skip the per-pixel virtual `DrawPixel`.
-`DrzEngine_PGE` implements it, only while the draw target is exactly screen-sized, and the
-direct path ignores `SetPaintMode` — do not route anything else through that pointer.
+rasteriser and `DrzGraphics::_drawChar` write through directly to skip the per-pixel
+virtual `DrawPixel`. `DrzEngine_PGE` hands it out only while the draw target is exactly
+screen-sized **and the paint mode is `NORMAL`** — a direct write cannot honour
+`MASK`/`ALPHA`, so callers must keep a `DrawPixel` fallback for the `nullptr` case, and
+may then use the pointer for opaque writes without further ceremony.
+
+`DrzEngine_PGE::FillRect`, `DrawSprite`, `DrawPartialSprite`, `DrawLine` (axis-aligned) and
+`DrawRect` do **not** delegate to PGE: PGE draws them column by column through one virtual
+`Draw()` per pixel, so `src/DrzEngine_PGE.cpp` reimplements them row by row, copying PGE's
+clipping and its `ALPHA` float blend verbatim (`BlendAlpha`, `BlitRow`) so the bytes are
+identical. `CUSTOM` mode and non-`NORMAL` sprite sampling fall back to PGE. If you change
+what `Draw()` means (blend factor, default alpha), change these too, and re-run the
+equivalence check described in the changelog (`widgetbench --verify` + a randomised
+comparison against `pge->FillRect`/`DrawPartialSprite`).
 
 **`DrawText(text, x, y)` takes the top-left of the line box, not the baseline** (since
 2026-09-12; the private `_drawChar`/`_getTextBounds` helpers still speak Adafruit baseline,
@@ -203,11 +214,15 @@ there (Added / Changed / Fixed / Performance / Known issues).
 - **The custom platform macros must be set before `olcPixelGameEngine.h` is included**,
   which is why the `#undef OLC_PLATFORM_CUSTOM_EX` / `#define ... LinuxFBGPlatform` block is
   duplicated in both `DrzEngine_PGE.h` and `DrzEngine_PGE.cpp`. Keep the two copies identical.
-- **`DrzEngine_PGE::DrawSprite` casts `drz::graphics::Sprite*` to `olc::Sprite*`**
-  (`pge->DrawSprite(x, y, (olc::Sprite*)sprite, 1)`). It only works because the two classes
-  happen to share a layout (`int32_t width, height`, then a `std::vector<Pixel|Color>`).
-  Reordering or inserting members in `Sprite` — or adding a vtable to it — corrupts sprite
-  drawing at runtime with no compiler error.
+- **`DrzEngine_PGE::DrawPartialSprite` casts `drz::graphics::Sprite*` to `olc::Sprite*`**
+  and reads its `width`, `height`, pixel vector and `modeSample` through that cast. It only
+  works because the two classes happen to share a layout (`int32_t width, height`, a
+  `std::vector<Pixel|Color>`, then `Mode modeSample`). Reordering or inserting members in
+  `Sprite` — or adding a vtable to it — corrupts sprite drawing at runtime with no
+  compiler error.
+- **PGE never calls `Renderer::PrepareDevice()` on a custom platform** (only its GLUT
+  platform does), so anything the framebuffer renderer must do once at start-up belongs in
+  `CreateDevice()`. The old "clear both pages in `PrepareDevice()`" code never ran.
 - **`olcPixelGameEngine.h` exists twice**: here and in `vanassistant/include/`. vanassistant's
   include path lists its own directory first, so *its* copy wins for its own translation
   units while this repo's copy is used for the library. If PGE behaviour differs between the
@@ -310,9 +325,17 @@ short version as of `0.1.0` (2026-09-12): the `GFX3D` pipeline landed and vanass
 renders through it, `DrawText` takes the top of the line box (`docs/text-rendering.md`),
 `GetFontAscent()`, `Model::color` and `GetPixelBuffer()` exist, `IDrzSam::Setup()` became
 `Say(std::string)`, and the framebuffer backend got a first pass of optimisation.
-`DisplayFrame()` copying the frame pixel by pixel is the largest remaining performance
-item; the *Known issues* section of the changelog lists the rest. Nothing here is measured
-on the Pi yet.
+
+Since 2026-09-15 (first batch of `docs/plan-optimisation-pi-fb.md`, state before it tagged
+`checkpoint-beforefbplan` in both repos): `DisplayFrame()` converts the draw target
+straight into the framebuffer in one pass (fbgraphics only opens/maps the device now),
+the 2D primitives in `DrzEngine_PGE` are row-major, the glyph rasteriser uses the direct
+buffer, and `DRZENGINE_FRAME_STATS` prints app / vsync / present timings. **All of it is
+unmeasured on the Pi** (proven bit-identical on x86, and the framebuffer path functionally
+under QEMU `raspi0` — vanassistant's `va_qemu.sh` / skill `vanassistant-qemu` boots the
+Buildroot image with the real `bcm2708_fb` driver and screenshots it; no timings from it);
+the plan's lot 0 says how to measure when the Pi is back, and its *Progression* table is
+the state to update.
 
 A CAN-bus transport (`IDrzCan`, SLCAN binding) is being planned in
 `vanassistant/docs/plan-migration-canbus.md`; no code lands in this repo for it until that

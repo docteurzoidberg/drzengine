@@ -41,6 +41,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   endif()
 endif()
 
+# Per-frame timing (app / vsync wait / present) printed to stderr by the
+# framebuffer backend; see include/DrzFrameStats.h. Off by default: it is a
+# measurement aid for the Pi, not a feature. PUBLIC because the timed code is
+# inline in DrzEngine_PGE.h and the app compiles its own copy of it.
+option(DRZENGINE_FRAME_STATS "Print per-frame timings from the framebuffer backend" OFF)
+
 set(SOURCES
   src/DrzEngine.cpp
   src/DrzGraphics.cpp
@@ -78,6 +84,10 @@ if(BUILD_PGEFBLIB)
   # the link requirement of a static library.
   find_package(PNG REQUIRED)
   target_link_libraries(drzenginepgefb PRIVATE PNG::PNG)
+
+  if(DRZENGINE_FRAME_STATS)
+    target_compile_definitions(drzenginepgefb PUBLIC DRZENGINE_FRAME_STATS)
+  endif()
 endif()
 
 

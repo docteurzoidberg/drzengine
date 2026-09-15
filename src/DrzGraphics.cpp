@@ -124,6 +124,29 @@ namespace drz {
     int8_t yo = glyph->yOffset;
     uint8_t xx, yy, bits = 0, bit = 0;
     int16_t xo16 = 0, yo16 = 0;
+    // A glyph pixel used to cost two virtual calls (DrawPixel, then the
+    // backend's Draw) plus a bounds check. Backends that expose their buffer
+    // -- only in NORMAL paint mode, see IDrzGraphics::GetPixelBuffer -- take
+    // one virtual call per glyph instead; the clip here is SetPixel's.
+    Color *buf = instance->GetPixelBuffer();
+    if (buf != nullptr) {
+      const int sw = instance->GetScreenWidth();
+      const int sh = instance->GetScreenHeight();
+      for (yy = 0; yy < h; yy++) {
+        const int py = y + yo + yy;
+        for (xx = 0; xx < w; xx++) {
+          if (!(bit++ & 7)) {
+            bits = bitmap[bo++];
+          }
+          if (bits & 0x80) {
+            const int px = x + xo + xx;
+            if (px >= 0 && px < sw && py >= 0 && py < sh) buf[py * sw + px] = fg;
+          }
+          bits <<= 1;
+        }
+      }
+      return;
+    }
     for (yy = 0; yy < h; yy++) {
       for (xx = 0; xx < w; xx++) {
         if (!(bit++ & 7)) {
