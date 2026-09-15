@@ -4,6 +4,7 @@
 #include <fbg_fbdev.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -11,8 +12,13 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
 
+#include <dirent.h>
+#include <fcntl.h>
+#include <linux/input.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
 
 #include <DrzFrameStats.h>
 
@@ -21,10 +27,163 @@
 
 #include "olcPixelGameEngine.h"
 
+// Keyboard input for the framebuffer platform.
+//
+// Every evdev device under /dev/input that reports keyboard keys -- a USB
+// keyboard, or the gpio-keys device the Pi's four buttons are declared as --
+// is read non-blocking once per frame from HandleSystemEvent() and its
+// KEY_* codes are forwarded to PGE as olc::Key states, so the app sees the
+// same K1..K4 it sees from a desktop keyboard. Devices are grabbed
+// (EVIOCGRAB): the keystrokes are the app's, not the virtual console's.
+// /dev/input is rescanned once a second -- a USB keyboard enumerates after
+// the app has started on a Buildroot boot (and under QEMU), and a device
+// can go away -- which costs one opendir per second.
+class EvdevKeyboard {
+public:
+    ~EvdevKeyboard() {
+        for (const Device& d : devices) close(d.fd);
+    }
+
+    // Called once per frame from the engine thread.
+    void Poll(olc::PixelGameEngine* pge) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= nextScan) {
+            Scan(pge);
+            nextScan = now + std::chrono::seconds(1);
+        }
+        for (size_t i = 0; i < devices.size();) {
+            if (Drain(devices[i].fd, pge)) {
+                ++i;
+                continue;
+            }
+            // Unplugged: whatever it held is not coming back up.
+            std::cout << "PGE Framebuffer: keyboard gone: " << devices[i].path << std::endl;
+            close(devices[i].fd);
+            devices.erase(devices.begin() + i);
+            for (int k = 0; k < (int)olc::Key::ENUM_END; k++) pge->olc_UpdateKeyState(k, false);
+            pge->olc_UpdateKeyFocus(!devices.empty());
+        }
+    }
+
+    // Linux KEY_* code -> olc::Key, following the X11 platform's mapKeys:
+    // both Enter keys are ENTER (no PGE platform ever produces RETURN, and
+    // the console listens to ENTER), the OEM keys are the US layout's
+    // punctuation, OEM_8 has no X11 equivalent and stays unmapped.
+    static olc::Key MapKey(uint16_t code) {
+        switch (code) {
+            case KEY_A: return olc::Key::A; case KEY_B: return olc::Key::B; case KEY_C: return olc::Key::C;
+            case KEY_D: return olc::Key::D; case KEY_E: return olc::Key::E; case KEY_F: return olc::Key::F;
+            case KEY_G: return olc::Key::G; case KEY_H: return olc::Key::H; case KEY_I: return olc::Key::I;
+            case KEY_J: return olc::Key::J; case KEY_K: return olc::Key::K; case KEY_L: return olc::Key::L;
+            case KEY_M: return olc::Key::M; case KEY_N: return olc::Key::N; case KEY_O: return olc::Key::O;
+            case KEY_P: return olc::Key::P; case KEY_Q: return olc::Key::Q; case KEY_R: return olc::Key::R;
+            case KEY_S: return olc::Key::S; case KEY_T: return olc::Key::T; case KEY_U: return olc::Key::U;
+            case KEY_V: return olc::Key::V; case KEY_W: return olc::Key::W; case KEY_X: return olc::Key::X;
+            case KEY_Y: return olc::Key::Y; case KEY_Z: return olc::Key::Z;
+            case KEY_0: return olc::Key::K0; case KEY_1: return olc::Key::K1; case KEY_2: return olc::Key::K2;
+            case KEY_3: return olc::Key::K3; case KEY_4: return olc::Key::K4; case KEY_5: return olc::Key::K5;
+            case KEY_6: return olc::Key::K6; case KEY_7: return olc::Key::K7; case KEY_8: return olc::Key::K8;
+            case KEY_9: return olc::Key::K9;
+            case KEY_F1: return olc::Key::F1;   case KEY_F2: return olc::Key::F2;   case KEY_F3: return olc::Key::F3;
+            case KEY_F4: return olc::Key::F4;   case KEY_F5: return olc::Key::F5;   case KEY_F6: return olc::Key::F6;
+            case KEY_F7: return olc::Key::F7;   case KEY_F8: return olc::Key::F8;   case KEY_F9: return olc::Key::F9;
+            case KEY_F10: return olc::Key::F10; case KEY_F11: return olc::Key::F11; case KEY_F12: return olc::Key::F12;
+            case KEY_UP: return olc::Key::UP;     case KEY_DOWN: return olc::Key::DOWN;
+            case KEY_LEFT: return olc::Key::LEFT; case KEY_RIGHT: return olc::Key::RIGHT;
+            case KEY_SPACE: return olc::Key::SPACE; case KEY_TAB: return olc::Key::TAB;
+            case KEY_LEFTSHIFT: case KEY_RIGHTSHIFT: return olc::Key::SHIFT;
+            case KEY_LEFTCTRL: case KEY_RIGHTCTRL: return olc::Key::CTRL;
+            case KEY_INSERT: return olc::Key::INS;  case KEY_DELETE: return olc::Key::DEL;
+            case KEY_HOME: return olc::Key::HOME;   case KEY_END: return olc::Key::END;
+            case KEY_PAGEUP: return olc::Key::PGUP; case KEY_PAGEDOWN: return olc::Key::PGDN;
+            case KEY_BACKSPACE: return olc::Key::BACK; case KEY_ESC: return olc::Key::ESCAPE;
+            case KEY_ENTER: case KEY_KPENTER: return olc::Key::ENTER;
+            case KEY_PAUSE: return olc::Key::PAUSE;    case KEY_SCROLLLOCK: return olc::Key::SCROLL;
+            case KEY_KP0: return olc::Key::NP0; case KEY_KP1: return olc::Key::NP1; case KEY_KP2: return olc::Key::NP2;
+            case KEY_KP3: return olc::Key::NP3; case KEY_KP4: return olc::Key::NP4; case KEY_KP5: return olc::Key::NP5;
+            case KEY_KP6: return olc::Key::NP6; case KEY_KP7: return olc::Key::NP7; case KEY_KP8: return olc::Key::NP8;
+            case KEY_KP9: return olc::Key::NP9;
+            case KEY_KPASTERISK: return olc::Key::NP_MUL; case KEY_KPSLASH: return olc::Key::NP_DIV;
+            case KEY_KPPLUS: return olc::Key::NP_ADD;     case KEY_KPMINUS: return olc::Key::NP_SUB;
+            case KEY_KPDOT: return olc::Key::NP_DECIMAL;  case KEY_DOT: return olc::Key::PERIOD;
+            case KEY_EQUAL: return olc::Key::EQUALS;      case KEY_COMMA: return olc::Key::COMMA;
+            case KEY_MINUS: return olc::Key::MINUS;
+            case KEY_SEMICOLON: return olc::Key::OEM_1;  case KEY_SLASH: return olc::Key::OEM_2;
+            case KEY_GRAVE: return olc::Key::OEM_3;      case KEY_LEFTBRACE: return olc::Key::OEM_4;
+            case KEY_BACKSLASH: return olc::Key::OEM_5;  case KEY_RIGHTBRACE: return olc::Key::OEM_6;
+            case KEY_APOSTROPHE: return olc::Key::OEM_7; case KEY_CAPSLOCK: return olc::Key::CAPS_LOCK;
+            default: return olc::Key::NONE;
+        }
+    }
+
+private:
+    struct Device { int fd; std::string path; };
+    std::vector<Device> devices;
+    std::chrono::steady_clock::time_point nextScan{};   // epoch: scan on the first Poll
+
+    static bool TestBit(const unsigned long* bits, unsigned bit) {
+        return (bits[bit / (8 * sizeof(unsigned long))] >> (bit % (8 * sizeof(unsigned long)))) & 1UL;
+    }
+
+    // A keyboard is any device with EV_KEY and at least one key we map:
+    // a gpio-keys device declares only the codes it is wired to.
+    static bool IsKeyboard(int fd) {
+        unsigned long ev[(EV_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))] = {};
+        unsigned long keys[(KEY_MAX + 8 * sizeof(unsigned long)) / (8 * sizeof(unsigned long))] = {};
+        if (ioctl(fd, EVIOCGBIT(0, sizeof(ev)), ev) < 0 || !TestBit(ev, EV_KEY)) return false;
+        if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) < 0) return false;
+        for (unsigned code = 0; code <= KEY_MAX; code++)
+            if (TestBit(keys, code) && MapKey((uint16_t)code) != olc::Key::NONE) return true;
+        return false;
+    }
+
+    bool IsOpen(const std::string& path) const {
+        for (const Device& d : devices) if (d.path == path) return true;
+        return false;
+    }
+
+    void Scan(olc::PixelGameEngine* pge) {
+        DIR* dir = opendir("/dev/input");
+        if (!dir) return;
+        while (const struct dirent* e = readdir(dir)) {
+            if (std::strncmp(e->d_name, "event", 5) != 0) continue;
+            const std::string path = std::string("/dev/input/") + e->d_name;
+            if (IsOpen(path)) continue;
+            const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            if (fd < 0) continue;
+            if (!IsKeyboard(fd)) { close(fd); continue; }
+            char name[64] = "?";
+            ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name);
+            const bool grabbed = ioctl(fd, EVIOCGRAB, 1) == 0;
+            std::cout << "PGE Framebuffer: keyboard \"" << name << "\" on " << path
+                      << (grabbed ? "" : " (not grabbed: the console sees the keys too)") << std::endl;
+            devices.push_back({ fd, path });
+            pge->olc_UpdateKeyFocus(true);
+        }
+        closedir(dir);
+    }
+
+    // Forward every pending event; false when the device is gone.
+    static bool Drain(int fd, olc::PixelGameEngine* pge) {
+        struct input_event ev[32];
+        for (;;) {
+            const ssize_t n = read(fd, ev, sizeof(ev));
+            if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+            if (n == 0) return false;
+            for (size_t k = 0; k < (size_t)n / sizeof(ev[0]); k++) {
+                if (ev[k].type != EV_KEY || ev[k].value == 2) continue;   // 2: autorepeat, still held
+                const olc::Key key = MapKey(ev[k].code);
+                if (key != olc::Key::NONE) pge->olc_UpdateKeyState(key, ev[k].value != 0);
+            }
+        }
+    }
+};
+
 // Custom Platform for Linux Framebuffer using libfbg
 class LinuxFBGPlatform : public olc::Platform {
 private:
     struct _fbg* fbg_instance = nullptr;
+    EvdevKeyboard keyboard;
     int width = 0;
     int height = 0;
     const char* fbdev = "/dev/fb0";
@@ -98,8 +257,10 @@ public:
         return olc::rcode::OK;
     }
 
-    // No input handling
+    // Keyboard events from evdev (see EvdevKeyboard); PGE calls this once
+    // per frame right before it diffs the key states.
     olc::rcode HandleSystemEvent() override {
+        keyboard.Poll(ptrPGE);
         return olc::rcode::OK;
     }
 

@@ -37,8 +37,8 @@
 | #   | Élément                                                        | Lot | Dépôt        | État       |
 | --- | -------------------------------------------------------------- | --- | ------------ | ---------- |
 | 0.1 | Instrumentation de frame (`DRZENGINE_FRAME_STATS`)              | 0   | drzengine    | 🔧 appliqué (2026-09-15, non exécuté sur cible) |
-| 0.2 | `widgetbench` / `gfx3dbench` cross-compilés pour le Pi         | 0   | vanassistant | ⏳ à faire |
-| 0.3 | Micro-banc `fb-present-bench` (chemin de présentation seul)    | 0   | vanassistant | ⏳ à faire |
+| 0.2 | `widgetbench` / `gfx3dbench` cross-compilés pour le Pi         | 0   | vanassistant | 🔧 binaires prêts (`BENCH_FB=ON`, `va_qemu.sh build-bench`), rendu ARM bit-identique à x86 sous QEMU ; à exécuter sur le Pi |
+| 0.3 | Micro-banc `fb-present-bench` (chemin de présentation seul)    | 0   | vanassistant | 🔧 écrit (`tools/fb-present-bench`, 6 passes), tourne sous QEMU ; à exécuter sur le Pi |
 | 0.4 | Relevé système sur cible (gouverneur, bpp, vsync, fréquence)   | 0   | —            | ⏳ à faire |
 | 0.5 | Harnais QEMU `raspi0` (test fonctionnel FB sans le Pi)          | 0   | vanassistant | ✅ 2026-09-15 (`va_qemu.sh`, skill `vanassistant-qemu`) |
 | 1.1 | `DisplayFrame()` : conversion directe RGBA → fb, sans fbg      | 1   | drzengine    | 🔧 appliqué, validé sous QEMU `raspi0` (bcm2708_fb RGB565, image correcte) ; reste le Pi réel |
@@ -317,6 +317,23 @@ si le vsync bloque réellement. D'où le lot 0.
   `Start()` et n'ouvrent rien), copier sur `pizerodev`, exécuter avec `--json`.
   Baselines datées conservées dans `docs/` de ce plan (§11), pas dans le dépôt
   de code.
+- **En place (2026-09-15)** : plutôt que la saveur X11, les deux bancs ont une
+  option CMake `BENCH_FB=ON` qui lie `drzenginepgefb` — aucune dépendance
+  X11/GL, et c'est le code que l'app exécute sur la cible — et
+  `BENCH_OUTPUT_DIR` pour ne pas écraser le binaire x86. `va_qemu.sh
+  build-bench` (vanassistant) les cross-compile avec la **toolchain Buildroot**
+  (v6KZ / VFPv2 propres, exécutables sur l'image de prod), `va_qemu.sh bench`
+  les fait tourner sous QEMU avec `--verify` contre des enregistrements x86 :
+  `menu`, `road`, `park` et `J7_body.obj` sont **bit-identiques entre x86
+  (SSE) et ARM (VFPv2 émulé)**, 30 frames hashées et 8 frames entières
+  comparées. À confirmer sur le vrai VFP (mode IEEE identique attendu, pas de
+  flush-to-zero sous Linux), mais la promesse « bit-identique ou 1 LSB » du
+  lot 3 a désormais un outil. La même config avec la toolchain `crosspigcc`
+  compile aussi (pour `pizerodev`) ; ses binaires, comme `vanassistant.pi_fb`,
+  portent l'attribut ELF `Tag_CPU_arch: v7` hérité du `crtbegin.o` du
+  gcc-cross Debian (défaut `armv7-a+fp`) alors que tout le code est compilé
+  `-march=armv6` — aucune instruction v7 dans le binaire (vérifié par
+  désassemblage) ; sans effet à l'exécution, mais 4.4 ne le changera pas.
 - **Livre** : le coût par page et par widget **sur ARM11**, hors présentation,
   et le seuil de bruit réel du Pi (`--frames 1000`, trois passes).
 - **Limite** : ne mesure pas `DisplayFrame()` — c'est l'objet de 0.3.
@@ -332,6 +349,21 @@ si le vsync bloque réellement. D'où le lot 0.
   contre `/dev/fb0` (LINUX_FB) pour vérifier qu'il se lance.
 - **Livre** : la part réelle de 2.1 dans la frame, et une comparaison A/B
   propre pour les décisions 1.3 et 4.2.
+- **En place (2026-09-15)** : `vanassistant/tools/fb-present-bench`
+  (`fbpresentbench`), six passes sur une mire fixe — `convert-ram`
+  (conversion seule, RAM cachée), `convert-fb` (conversion directe dans le fb
+  mappé, sans vsync : le chemin actuel moins l'attente), `memcpy-fb` (bande
+  passante brute vers le fb), `current` (`LinuxFBGRenderer::DisplayFrame()`
+  tel quel, vsync inclus sauf `--no-vsync`), `ram+memcpy` (candidat (b)),
+  `flip` (candidat (a) : `yres_virtual` doublé, `FBIOPAN_DISPLAY` ; en
+  dernier car `FBIOPUT_VSCREENINFO` fait réallouer le fb par `bcm2708_fb`,
+  écran noir et anciens mappings périmés). `--json` / `--compare` comme les
+  autres bancs, `--hold N` garde la mire à l'écran. Instancie
+  `LinuxFBGPlatform` / `LinuxFBGRenderer` lui-même : les `olc::platform` /
+  `olc::renderer` de PGE sont `static` à portée de namespace, donc privés à
+  l'unité de compilation de la bibliothèque. Sous QEMU les six passes
+  tournent (le fb émulé accepte le flip) et la mire est juste
+  (`build.qemu/bench_shot.png`) ; aucun chiffre n'en sort.
 
 ### 0.5 Harnais QEMU `raspi0` — en place
 
@@ -671,6 +703,17 @@ Relevé système (0.4) :
   sur ARM. Constat de lecture : `PrepareDevice()` n'a jamais été appelé sur
   cette plateforme, le « clear des deux pages » de `48ae37e` ne tournait pas
   (le `memset` de `fbg_fbdevSetup` faisait le travail).
+- **2026-09-15 (suite 2)** — Lot 0 préparé sans le Pi : 0.2 (bancs en
+  saveur framebuffer, cross-compilés Buildroot, `va_qemu.sh build-bench`) et
+  0.3 (`fb-present-bench` écrit, six passes). `va_qemu.sh bench` exécute les
+  trois bancs dans l'image émulée : rendu ARM **bit-identique à x86** sur
+  `menu | road | park` et `J7_body.obj` (`--verify`), six passes du micro-banc
+  exécutées sur `bcm2708_fb`, mire capturée. Au passage, le harnais QEMU a
+  gagné un clavier USB émulé (`-device usb-kbd` + `dwc_otg.fiq_*=0`) et la
+  plateforme framebuffer une lecture evdev (changelog *Added*) : toutes les
+  pages se testent maintenant sous QEMU, pas seulement `road`. Reste pour le
+  Pi : exécuter les trois bancs (chiffres, §11), 0.4 relevé système, et
+  la validation visuelle du vsync / de la variante (c).
 - **2026-09-15 (suite)** — Harnais QEMU (0.5). L'image Buildroot démarre
   sous `raspi0` après trois réglages (fb 320×240 par paramètres noyau,
   `initcall_blacklist=bcm2835_power_driver_init`, `console=ttyAMA1`) ; le

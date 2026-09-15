@@ -14,6 +14,21 @@ tags the state before it, in both repos). **None of it is measured on the Pi yet
 conversion only — its device side is untested until the Pi is back on the network.
 
 ### Added
+- **Keyboard input on the framebuffer backend** (`include/FramebufferPlatform.h`,
+  `EvdevKeyboard`). `LinuxFBGPlatform::HandleSystemEvent()` was a no-op: no key ever
+  reached PGE on `PI_FB` / `BUILDROOT`, so an app was stuck on its start page on the Pi.
+  It now reads evdev: every `/dev/input/event*` that reports keyboard keys (a USB keyboard,
+  or the `gpio-keys` device a board's buttons can be declared as) is opened non-blocking,
+  grabbed (`EVIOCGRAB`, so the virtual console does not see the keys too), drained once per
+  frame right before PGE diffs its key states, and its `KEY_*` codes are forwarded as
+  `olc::Key` following the X11 platform's table (every key but `OEM_8`, which X11 does not
+  map either; both Enter keys → `ENTER` as on every PGE platform; US-layout punctuation →
+  `OEM_*`; autorepeat events ignored). `/dev/input` is rescanned
+  once a second — a USB keyboard enumerates after the app has started on a Buildroot boot,
+  and a device can go away (its keys are released then). Each device found or lost is
+  logged as `PGE Framebuffer: keyboard "<name>" on /dev/input/eventN`. Validated under
+  QEMU `raspi0` with an emulated USB keyboard (vanassistant `va_qemu.sh headless 40 2 1`
+  → menu page); not on the Pi yet.
 - `IDrzSam::IsSpeaking()` and `IDrzSam::GetLevel()` (0..1 level of the voice being
   played, for lip-sync), both virtual with a silent default so existing implementations
   keep compiling; `IDrzSam` also gets a virtual destructor. `Say()` is documented as
