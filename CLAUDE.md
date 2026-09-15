@@ -223,6 +223,14 @@ there (Added / Changed / Fixed / Performance / Known issues).
 - **PGE never calls `Renderer::PrepareDevice()` on a custom platform** (only its GLUT
   platform does), so anything the framebuffer renderer must do once at start-up belongs in
   `CreateDevice()`. The old "clear both pages in `PrepareDevice()`" code never ran.
+- **The framebuffer backend ignores the draw target's alpha.** `DisplayFrame()` converts RGB
+  only; the GL backends composite the layer over black (`GL_BLEND`), so an alpha-0 pixel is
+  invisible under X11 and shows its RGB on the Pi. A sprite with transparent pixels drawn
+  in `NORMAL` mode (which copies RGBA as is) therefore looks fine on the desktop and wrong
+  on the device — draw it in `MASK` (alpha 0/255) or `ALPHA` mode. vanassistant's
+  `widgetbench` reports non-opaque pixels per page for exactly this reason. Not fixed in
+  the converter on purpose: compositing there would cost every pixel on the Pi and hide an
+  app bug that also erases whatever lies under the "transparent" pixels.
 - **`olcPixelGameEngine.h` exists twice**: here and in `vanassistant/include/`. vanassistant's
   include path lists its own directory first, so *its* copy wins for its own translation
   units while this repo's copy is used for the library. If PGE behaviour differs between the
