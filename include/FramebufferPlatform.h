@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -473,8 +474,93 @@ public:
                        const olc::vf2d& /*scale*/,
                        const olc::Pixel /*tint*/) override {}
 
-    // Decals are not supported on the framebuffer: they never were, in
-    // effect -- the old code plotted them into fbgraphics' back buffer after
-    // the frame had already been copied out of it -- and nothing draws any.
-    void DrawDecal(const olc::DecalInstance& /*decal*/) override {}
+    // Software decals. There is no texture unit here, so decal instances are
+    // rasterised straight into the current draw target, which DisplayFrame()
+    // presents right after. While the console is open that is layer 0 (PGE
+    // calls SetDrawTarget(0) before UpdateConsole()); an app drawing its own
+    // decals must leave layer 0 as the target. The app draws none, but
+    // PGE's console (F1) draws itself with nothing else: GradientFillRectDecal
+    // for the backdrop, DrawStringDecal for the lines, FillRectDecal for the
+    // cursor -- all four-point, axis-aligned FAN quads, the only shape handled
+    // here (a rotated or polygon decal is dropped). Coverage follows the GPU's
+    // pixel-centre rule so a quantised 8x8 glyph quad covers exactly 8x8
+    // pixels; the colour is texel x tint (a null decal is a white texel),
+    // alpha-blended as DecalMode::NORMAL whatever the instance's mode says.
+    void DrawDecal(const olc::DecalInstance& di) override {
+        if (di.points != 4 || di.structure != olc::DecalStructure::FAN) return;
+        if (di.pos[0].x != di.pos[1].x || di.pos[2].x != di.pos[3].x ||
+            di.pos[0].y != di.pos[3].y || di.pos[1].y != di.pos[2].y) return;
+        olc::Sprite* target = ptrPGE->GetDrawTarget();
+        if (!target || target->width <= 0 || target->height <= 0) return;
+        olc::Sprite* tex = di.decal ? di.decal->sprite : nullptr;
+        if (di.decal && (!tex || tex->width <= 0 || tex->height <= 0)) return;
+
+        // NDC (-1..1, y up) back to pixels of the screen the instance was
+        // built against; the quad's corners are TL, BL, BR, TR.
+        const olc::vi2d screen = ptrPGE->GetScreenSize();
+        float left   = (di.pos[0].x + 1.0f) * 0.5f * (float)screen.x;
+        float right  = (di.pos[2].x + 1.0f) * 0.5f * (float)screen.x;
+        float top    = (1.0f - di.pos[0].y) * 0.5f * (float)screen.y;
+        float bottom = (1.0f - di.pos[2].y) * 0.5f * (float)screen.y;
+        float u0 = di.uv[0].x, u1 = di.uv[2].x, v0 = di.uv[0].y, v1 = di.uv[2].y;
+        if (right < left) { std::swap(left, right); std::swap(u0, u1); }
+        if (bottom < top) { std::swap(top, bottom); std::swap(v0, v1); }
+        const float w = right - left, h = bottom - top;
+        if (w <= 0.0f || h <= 0.0f) return;
+
+        // A pixel is covered when its centre lies in [left, right) x
+        // [top, bottom); the epsilon absorbs the NDC round trip (edges that
+        // land on an exact .5 must not flip on a float ulp).
+        constexpr float eps = 1e-3f;
+        const int x0 = std::max(0, (int)std::ceil(left - 0.5f - eps));
+        const int x1 = std::min(target->width, (int)std::ceil(right - 0.5f - eps));
+        const int y0 = std::max(0, (int)std::ceil(top - 0.5f - eps));
+        const int y1 = std::min(target->height, (int)std::ceil(bottom - 0.5f - eps));
+        if (x0 >= x1 || y0 >= y1) return;
+
+        const bool flat = di.tint[0].n == di.tint[1].n && di.tint[0].n == di.tint[2].n &&
+                          di.tint[0].n == di.tint[3].n;
+        const olc::Pixel* texels = tex ? tex->GetData() : nullptr;
+        olc::Pixel* dst = target->GetData();
+        for (int y = y0; y < y1; y++) {
+            const float ty = ((float)y + 0.5f - top) / h;
+            int sy = 0;
+            if (tex) sy = std::clamp((int)((v0 + ty * (v1 - v0)) * (float)tex->height), 0, tex->height - 1);
+            // Gradient: the row's end colours, then a lerp across it.
+            float lr = 0, lg = 0, lb = 0, la = 0, rr = 0, rg = 0, rb = 0, ra = 0;
+            if (!flat) {
+                lr = di.tint[0].r + ty * (di.tint[1].r - di.tint[0].r); rr = di.tint[3].r + ty * (di.tint[2].r - di.tint[3].r);
+                lg = di.tint[0].g + ty * (di.tint[1].g - di.tint[0].g); rg = di.tint[3].g + ty * (di.tint[2].g - di.tint[3].g);
+                lb = di.tint[0].b + ty * (di.tint[1].b - di.tint[0].b); rb = di.tint[3].b + ty * (di.tint[2].b - di.tint[3].b);
+                la = di.tint[0].a + ty * (di.tint[1].a - di.tint[0].a); ra = di.tint[3].a + ty * (di.tint[2].a - di.tint[3].a);
+            }
+            olc::Pixel* row = dst + y * target->width;
+            for (int x = x0; x < x1; x++) {
+                const float tx = ((float)x + 0.5f - left) / w;
+                olc::Pixel tint = di.tint[0];
+                if (!flat) {
+                    tint.r = (uint8_t)(lr + tx * (rr - lr) + 0.5f);
+                    tint.g = (uint8_t)(lg + tx * (rg - lg) + 0.5f);
+                    tint.b = (uint8_t)(lb + tx * (rb - lb) + 0.5f);
+                    tint.a = (uint8_t)(la + tx * (ra - la) + 0.5f);
+                }
+                olc::Pixel src = tint;
+                if (tex) {
+                    const int sx = std::clamp((int)((u0 + tx * (u1 - u0)) * (float)tex->width), 0, tex->width - 1);
+                    const olc::Pixel t = texels[sy * tex->width + sx];
+                    src.r = (uint8_t)((t.r * tint.r + 127) / 255);
+                    src.g = (uint8_t)((t.g * tint.g + 127) / 255);
+                    src.b = (uint8_t)((t.b * tint.b + 127) / 255);
+                    src.a = (uint8_t)((t.a * tint.a + 127) / 255);
+                }
+                if (src.a == 0) continue;
+                if (src.a == 255) { row[x] = olc::Pixel(src.r, src.g, src.b); continue; }
+                const olc::Pixel d = row[x];
+                const unsigned a = src.a, ia = 255 - a;
+                row[x] = olc::Pixel((uint8_t)((src.r * a + d.r * ia + 127) / 255),
+                                    (uint8_t)((src.g * a + d.g * ia + 127) / 255),
+                                    (uint8_t)((src.b * a + d.b * ia + 127) / 255));
+            }
+        }
+    }
 };

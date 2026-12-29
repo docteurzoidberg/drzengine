@@ -60,14 +60,28 @@ conversion only — its device side is untested until the Pi is back on the netw
   outside `NORMAL`, so nothing changes on screen.
 - The framebuffer backend (`include/FramebufferPlatform.h`) no longer presents through
   fbgraphics: fbg still opens `/dev/fb0`, reads its geometry and maps it, but its
-  back/display buffers, `fbg_draw` and `fbg_flip` are unused. `DrawDecal` is a no-op
-  (decals never reached the screen on this backend — they were plotted into fbg's buffer
-  after the frame had been copied out of it — and nothing draws any).
+  back/display buffers, `fbg_draw` and `fbg_flip` are unused. Decals never reached the
+  screen on this backend — they were plotted into fbg's buffer after the frame had been
+  copied out of it; see *Fixed* for the software `DrawDecal` that replaces that.
 - The framebuffer backend waits for vsync itself (`FBIO_WAITFORVSYNC` on the device fd),
   once per frame before writing, and stops trying after the first failing ioctl
   (a DRM framebuffer, for instance) instead of failing silently every frame.
 
 ### Fixed
+- **The PGE console (F1) was invisible on the framebuffer backend.** PGE draws its
+  console with decals only (`GradientFillRectDecal` backdrop, `DrawStringDecal` lines and
+  prompt, `FillRectDecal` cursor) and `LinuxFBGRenderer::DrawDecal` dropped every decal
+  instance: F1 opened the console blind — the app's keys went dead (they are hidden while
+  `IsConsoleShowing()`), typed commands still reached `OnConsoleCommand`, and nothing
+  was drawn. `DrawDecal` now rasterises four-point axis-aligned `FAN` quads in software
+  into the draw target (layer 0, the sprite `DisplayFrame()` presents right after):
+  pixel-centre coverage as on a GPU so PGE's quantised 8×8 glyph quads cover exactly
+  8×8 pixels (the console draws them at y scale 2, 8×16), texel × tint with a null decal
+  as a white texel, bilinear tint for gradients, `NORMAL` alpha blending whatever the
+  instance's mode. Rotated and polygon decals are still dropped; nothing in the consumer
+  draws any. Validated under QEMU `raspi0` (vanassistant `va_qemu.sh headless 45 2
+  "f1 h i ret esc"`): backdrop, `>hi` prompt and cursor drawn over the road page,
+  `Command: hi` on the serial console, page intact after ESC.
 - `DrzEngine_PGE::GetKey()` reported keystrokes typed into the PGE console (F1) as app
   inputs — the page under the console reacted to every letter. It now returns an idle
   button while `IsConsoleShowing()`; the hard-coded `Q` (quit) and `F1` keys of the

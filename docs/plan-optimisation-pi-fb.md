@@ -422,7 +422,9 @@ checkpoint pour le lot ; 1.1 et 1.2 vont ensemble, 1.3 et 1.4 sur décision.
   `PrepareDevice()`.
 - **Décal** : `DrawDecal` écrit aussi par `fbg_pixela` ; l'app n'utilise aucun
   décal et le chemin est déjà faux (il ne survit pas à `fbg_draw`). Le rendre
-  no-op, commenté, plutôt que de le réécrire.
+  no-op, commenté, plutôt que de le réécrire. *(Révisé depuis : la console PGE
+  (F1) ne se dessine qu'en décals, `DrawDecal` rastérise donc en logiciel les
+  quads alignés sur les axes ; voir `CHANGELOG.md`.)*
 - **Latence** : présenter la frame que l'on vient de convertir (l'ordre
   draw/flip de fbg imposait une frame de retard).
 - **Validation** : `fb-present-bench` avant/après ; capture
