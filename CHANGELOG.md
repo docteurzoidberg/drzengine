@@ -81,7 +81,7 @@ conversion only — its device side is untested until the Pi is back on the netw
   instance's mode. Rotated and polygon decals are still dropped; nothing in the consumer
   draws any. Validated under QEMU `raspi0` (vanassistant `va_qemu.sh headless 45 2
   "f1 h i ret esc"`): backdrop, `>hi` prompt and cursor drawn over the road page,
-  `Command: hi` on the serial console, page intact after ESC.
+  `Command: hi` on the serial console, page intact after ESC. (`261c36f`)
 - `DrzEngine_PGE::GetKey()` reported keystrokes typed into the PGE console (F1) as app
   inputs — the page under the console reacted to every letter. It now returns an idle
   button while `IsConsoleShowing()`; the hard-coded `Q` (quit) and `F1` keys of the
