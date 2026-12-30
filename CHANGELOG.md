@@ -60,7 +60,13 @@ conversion only — its device side is untested until the Pi is back on the netw
   `/dev/fb0`: default output byte-identical to the previous commit, 60 rotation / scale /
   geometry combinations identical to an independent reference; not on a real screen yet.
   Conversion cost on x86 `-O2` for 320x240 RGB565, into cached memory: 0.066 ms by default,
-  0.127 ms rotated, 0.27 ms rotated at scale 3.
+  0.127 ms rotated, 0.27 ms rotated at scale 3. (`e094c4e`)
+- **`DRZENGINE_FB_MAX_FPS` in the environment** (1 to 1000) limits the frame rate of the
+  framebuffer backend. It keeps its own time instead of relying on `FBIO_WAITFORVSYNC`,
+  which succeeds without blocking on some drivers: a uConsole on a text console ran at
+  593 to 911 frames per second with "vsync on". Off by default. Checked on x86 only: 30.3,
+  60.3 and 144.2 fps for 30, 60 and 144. `DRZENGINE_FRAME_STATS` counts the pause in its
+  `vsync wait`.
 
 ### Changed
 - **`IDrzGraphics::GetPixelBuffer()` on `DrzEngine_PGE` returns `nullptr` outside the

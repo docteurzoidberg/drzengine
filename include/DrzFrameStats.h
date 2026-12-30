@@ -3,11 +3,12 @@
 // Per-frame timing for the framebuffer build, compiled in only with the
 // DRZENGINE_FRAME_STATS CMake option (the define is PUBLIC on the library
 // target so the app's copy of the inline engine code sees it too). It splits
-// a frame into the application's Update, the wait for vsync and the copy to
-// the framebuffer, and prints the averages to stderr every few seconds. The
-// wait is the part that is not CPU time: with vsync on, the FPS is the
-// display's refresh rate whatever the rendering costs, so this is the only
-// number that says how much of the frame budget the Pi actually spends.
+// a frame into the application's Update, the wait for vsync (and for
+// DRZENGINE_FB_MAX_FPS when it is set) and the copy to the framebuffer, and
+// prints the averages to stderr every few seconds. The wait is the part that
+// is not CPU time: with vsync on, the FPS is the display's refresh rate
+// whatever the rendering costs, so this is the only number that says how much
+// of the frame budget the Pi actually spends.
 #ifdef DRZENGINE_FRAME_STATS
 
 #include <chrono>

@@ -444,6 +444,18 @@ public:
         return 1;
     }
 
+    // DRZENGINE_FB_MAX_FPS; 0, unset or invalid: no limit.
+    static int ReadMaxFps() {
+        const char* text = std::getenv("DRZENGINE_FB_MAX_FPS");
+        if (!text || !*text) return 0;
+        char* end = nullptr;
+        const long v = std::strtol(text, &end, 10);
+        if (*end == '\0' && v >= 0 && v <= 1000) return (int)v;
+        std::cerr << "PGE Framebuffer: DRZENGINE_FB_MAX_FPS=" << text
+                  << " ignored, expected an integer from 0 to 1000" << std::endl;
+        return 0;
+    }
+
 private:
     LinuxFBGPlatform*           platform = nullptr;
     struct _fbg*                fbg_instance = nullptr;
@@ -454,6 +466,8 @@ private:
     int                         scale = 1;         // DRZENGINE_FB_SCALE
     std::vector<olc::Pixel>     lineBuffer;        // PresentTransformed() scratch
     std::vector<uint32_t>       rowBuffer;
+    std::chrono::steady_clock::duration   framePeriod{};   // DRZENGINE_FB_MAX_FPS, zero: no limit
+    std::chrono::steady_clock::time_point nextFrame{};
 
     // Off by default: the image then sits unscaled at the device's top-left.
     bool Transformed() const { return rotate != 0 || scale != 1; }
@@ -461,6 +475,18 @@ private:
     uint8_t* FrontBuffer() const {
         return fbdev->buffer + fbdev->vinfo.yoffset * fbdev->finfo.line_length +
                fbdev->vinfo.xoffset * format.bytesPerPixel;
+    }
+
+    // Sleep until the next frame is due. Timed here rather than trusted to the
+    // vsync ioctl, which succeeds without blocking on some drivers. A frame
+    // a little late keeps the schedule, so the average rate holds; one late
+    // by a whole period restarts it instead of rushing to catch up.
+    void LimitFrameRate() {
+        if (framePeriod == framePeriod.zero()) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (now < nextFrame) std::this_thread::sleep_until(nextFrame);
+        nextFrame += framePeriod;
+        if (nextFrame <= now) nextFrame = now + framePeriod;
     }
 
     void WaitForVsync() {
@@ -492,6 +518,10 @@ public:
                   << (format.layout == Layout::RGB565 ? "RGB565" : format.layout == Layout::XRGB8888 ? "XRGB8888" : "generic layout")
                   << ", line " << fbdev->finfo.line_length << " bytes, vsync "
                   << (waitVsync ? "on" : "off") << std::endl;
+        if (const int maxFps = ReadMaxFps()) {
+            framePeriod = std::chrono::steady_clock::duration(std::chrono::seconds(1)) / maxFps;
+            std::cout << "PGE Framebuffer: limited to " << maxFps << " frames per second" << std::endl;
+        }
         rotate = ReadRotate();
         scale  = ReadScale();
         if (Transformed()) {
@@ -536,6 +566,7 @@ public:
 #ifdef DRZENGINE_FRAME_STATS
         auto t0 = drz::FrameStats::clock::now();
 #endif
+        LimitFrameRate();
         WaitForVsync();
 #ifdef DRZENGINE_FRAME_STATS
         drz::FrameStats::Get().vsync.Add(drz::FrameStats::Ms(t0));

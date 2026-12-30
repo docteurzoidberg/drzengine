@@ -46,6 +46,7 @@
 | 1.3 | Page flipping (`FBIOPAN_DISPLAY`) ou tampon intermédiaire      | 1   | drzengine    | ⏳ décision (variante (c) en place, voir §5.3) |
 | 1.4 | Retrait de `lib/fb` (fbgraphics)                               | 1   | drzengine    | ⏳ décision |
 | 1.5 | Rotation et agrandissement (`DRZENGINE_FB_ROTATE`, `DRZENGINE_FB_SCALE`) | 1 | drzengine | 🔧 appliqué (2026-12-30, éteint par défaut ; à voir sur la uConsole) |
+| 1.6 | Limite de cadence facultative (`DRZENGINE_FB_MAX_FPS`)          | 1   | drzengine    | 🔧 appliqué (2026-12-30, éteint par défaut ; à voir sur la uConsole) |
 | 2.0 | `GetPixelBuffer()` nul hors mode `NORMAL`                      | 2   | drzengine    | 🔧 appliqué (`--verify` identique) |
 | 2.1 | `FillRect` : spans ligne par ligne (`NORMAL`, `MASK`, `ALPHA`)  | 2   | drzengine    | 🔧 appliqué (`--verify` + 4000 cas vs PGE) |
 | 2.2 | `DrawSprite` / `DrawPartialSprite` : blit ligne par ligne      | 2   | drzengine    | 🔧 appliqué (`--verify` + 4000 cas vs PGE) |
@@ -683,6 +684,14 @@ Relevé système (0.4) :
 
 ## 12. Journal
 
+- **2026-12-30 (suite)** — 1.6 : limite de cadence facultative. Sur la
+  uConsole, depuis une console texte, `FBIO_WAITFORVSYNC` réussit sans
+  attendre (593 à 911 images par seconde) ; avec le bureau X affiché, il
+  échoue. La limite compte donc le temps elle-même. Banc x86 de la session
+  vanassistant sur 1.5 : `DisplayFrame` 0,063 ms par défaut, 0,274 ms tourné
+  et agrandi 3 fois, images identiques à une référence indépendante. Piste
+  mesurée là-bas (x86, 16 bpp) : convertir avant de répéter les pixels, 0,164
+  au lieu de 0,289 ms ; à décider après la mesure sur la CM4.
 - **2026-12-30** — 1.5, hors optimisation : rotation et agrandissement de
   l'image, demandés pour la uConsole (CM4, `/dev/fb0` 720×1280 RGB565, écran
   physiquement en hauteur). Chemin séparé (`PresentTransformed`), la boucle

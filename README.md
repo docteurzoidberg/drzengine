@@ -70,6 +70,7 @@ Read once at start-up by the framebuffer backend; all off by default.
 | --- | --- |
 | `DRZENGINE_FB_ROTATE` | `90`, `180` or `270`: turn the image clockwise in `/dev/fb0`, centred |
 | `DRZENGINE_FB_SCALE` | Integer from `1` to `64`: enlarge the image, centred; reduced to the largest scale that fits |
+| `DRZENGINE_FB_MAX_FPS` | Integer from `1` to `1000`: limit the frame rate, for a device whose vsync does not block |
 | `DRZENGINE_FB_NO_VSYNC` | `1`: present without waiting for vsync |
 
 ### Test apps
