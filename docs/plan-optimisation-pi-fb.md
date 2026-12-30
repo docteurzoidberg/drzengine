@@ -684,6 +684,17 @@ Relevé système (0.4) :
 
 ## 12. Journal
 
+- **2026-12-30 (suite 2)** — 1.5 et 1.6 essayés sur la uConsole (`dd4dbfe`,
+  CM4, à distance, bureau X affiché, d'autres compilations possibles) :
+  l'image relue dans `/dev/fb0` est tournée dans le bon sens avec 90.
+  `present` : 0,12 ms par défaut, 5,3 ms tourné et agrandi 3 fois, 9,5 à
+  10,8 ms avec la limite à 60 (58 images par seconde, un cœur à 66 %).
+  `memcpy-fb` : 0,116 ms pour 345 600 octets, donc environ 0,5 ms pour une
+  image agrandie : l'écriture ne domine pas. D'où l'optimisation de
+  `PresentTransformed` : une conversion par pixel source, lecture par blocs de
+  16 colonnes. x86 : 0,283 → 0,161 ms, mêmes octets. À remesurer sur la CM4.
+  Non expliqué : `present` double quand la limite est active (fréquence du
+  processeur pendant les pauses ?).
 - **2026-12-30 (suite)** — 1.6 : limite de cadence facultative. Sur la
   uConsole, depuis une console texte, `FBIO_WAITFORVSYNC` réussit sans
   attendre (593 à 911 images par seconde) ; avec le bureau X affiché, il

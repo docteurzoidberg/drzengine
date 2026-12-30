@@ -66,7 +66,7 @@ conversion only — its device side is untested until the Pi is back on the netw
   which succeeds without blocking on some drivers: a uConsole on a text console ran at
   593 to 911 frames per second with "vsync on". Off by default. Checked on x86 only: 30.3,
   60.3 and 144.2 fps for 30, 60 and 144. `DRZENGINE_FRAME_STATS` counts the pause in its
-  `vsync wait`.
+  `vsync wait`. (`dd4dbfe`)
 
 ### Changed
 - **`IDrzGraphics::GetPixelBuffer()` on `DrzEngine_PGE` returns `nullptr` outside the
@@ -115,6 +115,14 @@ conversion only — its device side is untested until the Pi is back on the netw
   `framebuffer_ignore_alpha=1` composites away.
 
 ### Performance
+
+**Rotated and enlarged framebuffer output 43% cheaper** on x86: 0.283 -> 0.161 ms per
+frame for 320x240 turned by 90 at scale 3 (RGB565, into cached memory, median of 5
+alternated runs). Each pixel is converted once and then repeated in device format, and a
+sideways image is read 16 columns at a time instead of one. Same bytes on the 60
+combinations of the original check; the default path is untouched. Prompted by the
+uConsole (CM4), where the previous version took 5 to 11 ms per frame; not measured there
+yet.
 
 All of this is lot 1 and lot 2 of `docs/plan-optimisation-pi-fb.md`. x86 figures are
 sanity checks only — the target is an ARM1176 where per-pixel virtual calls and extra

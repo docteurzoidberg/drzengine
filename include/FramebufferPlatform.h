@@ -384,18 +384,20 @@ public:
         return p;
     }
 
+    // PresentTransformed()'s buffers, kept from one frame to the next.
+    struct Scratch {
+        std::vector<olc::Pixel> block;      // image rows, in device orientation
+        std::vector<uint32_t>   converted;  // one of them in device format
+        std::vector<uint32_t>   enlarged;   // the same, each pixel repeated
+    };
+
     // Turned (clockwise, in degrees) and enlarged copy of the draw target.
-    // dst is the device's visible origin. Each device row is built in line and
-    // row, both in cached memory, then copied p.scale times: the framebuffer is
-    // written in address order and never read.
+    // dst is the device's visible origin. A pixel is converted once, then
+    // repeated in device format. Everything is built in cached memory: the
+    // framebuffer is written in address order and never read.
     static void PresentTransformed(const olc::Pixel* src, int srcStride, uint8_t* dst, int pitch,
-                                   const Placement& p, int rotate, const Format& f,
-                                   std::vector<olc::Pixel>& line, std::vector<uint32_t>& row) {
+                                   const Placement& p, int rotate, const Format& f, Scratch& s) {
         if (p.w <= 0 || p.h <= 0) return;
-        const size_t rowBytes = (size_t)p.w * f.bytesPerPixel;
-        line.resize(p.w);
-        row.resize((rowBytes + 3) / 4);
-        uint8_t* rowData = reinterpret_cast<uint8_t*>(row.data());
 
         // Source pixel shown at the device image's top-left, then the source
         // step for one image pixel right and one down.
@@ -408,16 +410,57 @@ public:
             case 270: origin = lastCol;           right = stride;  down = -1;      break;
         }
 
+        // Sideways, one device row is one source column. Rows are gathered
+        // kBlock at a time so that a source cache line is read once for all of
+        // them, not once per row.
+        constexpr int kBlock = 16;
         const int cols = p.w / p.scale, rows = p.h / p.scale;
+        const size_t rowBytes = (size_t)p.w * f.bytesPerPixel;
+        s.block.resize((size_t)kBlock * cols);
+        s.converted.resize(((size_t)cols * f.bytesPerPixel + 3) / 4);
+        s.enlarged.resize((rowBytes + 3) / 4);
+        uint8_t* converted = reinterpret_cast<uint8_t*>(s.converted.data());
+        uint8_t* enlarged  = p.scale == 1 ? converted : reinterpret_cast<uint8_t*>(s.enlarged.data());
+
         dst += (ptrdiff_t)p.y * pitch + (ptrdiff_t)p.x * f.bytesPerPixel;
-        for (int y = 0; y < rows; y++) {
-            olc::Pixel* out = line.data();
-            for (int x = 0; x < cols; x++) {
-                const olc::Pixel c = src[origin + y * down + x * right];
-                for (int k = 0; k < p.scale; k++) *out++ = c;
+        for (int y0 = 0; y0 < rows; y0 += kBlock) {
+            const int n = std::min(kBlock, rows - y0);
+            const olc::Pixel* from = src + origin + y0 * down;
+            if (rotate == 90 || rotate == 270) {
+                for (int x = 0; x < cols; x++)
+                    for (int y = 0; y < n; y++) s.block[(size_t)y * cols + x] = from[x * right + y * down];
+            } else {
+                for (int y = 0; y < n; y++)
+                    for (int x = 0; x < cols; x++) s.block[(size_t)y * cols + x] = from[x * right + y * down];
             }
-            ConvertRow(line.data(), rowData, p.w, f, true);
-            for (int k = 0; k < p.scale; k++, dst += pitch) std::memcpy(dst, rowData, rowBytes);
+            for (int y = 0; y < n; y++) {
+                ConvertRow(s.block.data() + (size_t)y * cols, converted, cols, f, true);
+                if (p.scale > 1) EnlargeRow(converted, enlarged, cols, p.scale, f.bytesPerPixel);
+                for (int k = 0; k < p.scale; k++, dst += pitch) std::memcpy(dst, enlarged, rowBytes);
+            }
+        }
+    }
+
+    // Repeat each of the n device-format pixels of src scale times.
+    static void EnlargeRow(const uint8_t* src, uint8_t* dst, int n, int scale, int bytesPerPixel) {
+        switch (bytesPerPixel) {
+            case 2: RepeatPixels(reinterpret_cast<const uint16_t*>(src), reinterpret_cast<uint16_t*>(dst), n, scale); break;
+            case 4: RepeatPixels(reinterpret_cast<const uint32_t*>(src), reinterpret_cast<uint32_t*>(dst), n, scale); break;
+            default:
+                for (int x = 0; x < n; x++, src += bytesPerPixel)
+                    for (int k = 0; k < scale; k++, dst += bytesPerPixel) std::memcpy(dst, src, bytesPerPixel);
+        }
+    }
+
+    template <typename T>
+    static void RepeatPixels(const T* src, T* dst, int n, int scale) {
+        // The common factors, unrolled.
+        if (scale == 2) {
+            for (int x = 0; x < n; x++, dst += 2) dst[0] = dst[1] = src[x];
+        } else if (scale == 3) {
+            for (int x = 0; x < n; x++, dst += 3) dst[0] = dst[1] = dst[2] = src[x];
+        } else {
+            for (int x = 0; x < n; x++, dst += scale) std::fill_n(dst, scale, src[x]);
         }
     }
 
@@ -464,8 +507,7 @@ private:
     bool                        waitVsync = true;  // cleared by DRZENGINE_FB_NO_VSYNC=1 or a failing ioctl
     int                         rotate = 0;        // DRZENGINE_FB_ROTATE, degrees clockwise
     int                         scale = 1;         // DRZENGINE_FB_SCALE
-    std::vector<olc::Pixel>     lineBuffer;        // PresentTransformed() scratch
-    std::vector<uint32_t>       rowBuffer;
+    Scratch                     scratch;
     std::chrono::steady_clock::duration   framePeriod{};   // DRZENGINE_FB_MAX_FPS, zero: no limit
     std::chrono::steady_clock::time_point nextFrame{};
 
@@ -578,7 +620,7 @@ public:
         if (Transformed()) {
             const Placement p = Place(spr->width, spr->height, (int)fbdev->vinfo.xres,
                                       (int)fbdev->vinfo.yres, rotate, scale);
-            PresentTransformed(src, spr->width, dst, pitch, p, rotate, format, lineBuffer, rowBuffer);
+            PresentTransformed(src, spr->width, dst, pitch, p, rotate, format, scratch);
         } else {
             const int w = std::min(spr->width, (int)fbdev->vinfo.xres);
             const int h = std::min(spr->height, (int)fbdev->vinfo.yres);
