@@ -62,6 +62,16 @@ every option at its default, i.e. everything ON — which is exactly the case to
 for everyone: a Debug app would otherwise compile the whole rasteriser, text rendering and
 widgets at `-O0` on the Pi. Turn it off to step through the rasteriser.
 
+### Framebuffer environment variables
+
+Read once at start-up by the framebuffer backend; all off by default.
+
+| Variable | Effect |
+| --- | --- |
+| `DRZENGINE_FB_ROTATE` | `90`, `180` or `270`: turn the image clockwise in `/dev/fb0`, centred |
+| `DRZENGINE_FB_SCALE` | Integer from `1` to `64`: enlarge the image, centred; reduced to the largest scale that fits |
+| `DRZENGINE_FB_NO_VSYNC` | `1`: present without waiting for vsync |
+
 ### Test apps
 
 `test_drzengine_pge` and `test_drzengine_pgefb` build the same sources against their respective

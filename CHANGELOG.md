@@ -50,6 +50,17 @@ conversion only — its device side is untested until the Pi is back on the netw
 - `DRZENGINE_FB_NO_VSYNC=1` in the environment makes the framebuffer backend present
   without waiting for vsync — for measuring the CPU cost of a frame without the
   quantisation to the refresh period, and for devices whose `FBIO_WAITFORVSYNC` misbehaves.
+- **`DRZENGINE_FB_ROTATE` (0, 90, 180, 270, degrees clockwise) and `DRZENGINE_FB_SCALE`
+  (integer) in the environment** turn and enlarge the image on the framebuffer backend,
+  for a panel mounted sideways or larger than the app (a uConsole: 720x1280 portrait,
+  `90` and `3` give 720x960). With either one active the image is centred, and a scale that
+  does not fit comes down to the largest that does; an invalid value is reported and
+  ignored. Off by default: without them the image stays unscaled at the top-left and the
+  presentation loop is the previous one. Checked on x86 against a file standing in for
+  `/dev/fb0`: default output byte-identical to the previous commit, 60 rotation / scale /
+  geometry combinations identical to an independent reference; not on a real screen yet.
+  Conversion cost on x86 `-O2` for 320x240 RGB565, into cached memory: 0.066 ms by default,
+  0.127 ms rotated, 0.27 ms rotated at scale 3.
 
 ### Changed
 - **`IDrzGraphics::GetPixelBuffer()` on `DrzEngine_PGE` returns `nullptr` outside the

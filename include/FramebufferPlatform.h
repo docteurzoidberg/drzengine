@@ -357,12 +357,106 @@ public:
         }
     }
 
+    // Where the image lands on the device once turned and enlarged, in device
+    // pixels. srcW x srcH is the part of the draw target that is shown.
+    struct Placement {
+        int srcW = 0, srcH = 0;
+        int x = 0, y = 0, w = 0, h = 0;
+        int scale = 1;
+    };
+
+    // Centred on the device. A scale that does not fit comes down to the
+    // largest one that does; an image larger than the device even at scale 1
+    // keeps its top-left part, as the untransformed path does.
+    static Placement Place(int imgW, int imgH, int devW, int devH, int rotate, int scale) {
+        const bool sideways = rotate == 90 || rotate == 270;
+        const int availW = sideways ? devH : devW;
+        const int availH = sideways ? devW : devH;
+        Placement p;
+        if (imgW <= 0 || imgH <= 0) return p;
+        p.scale = std::max(1, std::min(scale, std::min(availW / imgW, availH / imgH)));
+        p.srcW = std::min(imgW, availW);
+        p.srcH = std::min(imgH, availH);
+        p.w = (sideways ? p.srcH : p.srcW) * p.scale;
+        p.h = (sideways ? p.srcW : p.srcH) * p.scale;
+        p.x = (devW - p.w) / 2;
+        p.y = (devH - p.h) / 2;
+        return p;
+    }
+
+    // Turned (clockwise, in degrees) and enlarged copy of the draw target.
+    // dst is the device's visible origin. Each device row is built in line and
+    // row, both in cached memory, then copied p.scale times: the framebuffer is
+    // written in address order and never read.
+    static void PresentTransformed(const olc::Pixel* src, int srcStride, uint8_t* dst, int pitch,
+                                   const Placement& p, int rotate, const Format& f,
+                                   std::vector<olc::Pixel>& line, std::vector<uint32_t>& row) {
+        if (p.w <= 0 || p.h <= 0) return;
+        const size_t rowBytes = (size_t)p.w * f.bytesPerPixel;
+        line.resize(p.w);
+        row.resize((rowBytes + 3) / 4);
+        uint8_t* rowData = reinterpret_cast<uint8_t*>(row.data());
+
+        // Source pixel shown at the device image's top-left, then the source
+        // step for one image pixel right and one down.
+        const ptrdiff_t stride = srcStride;
+        const ptrdiff_t lastCol = p.srcW - 1, lastRow = (p.srcH - 1) * stride;
+        ptrdiff_t origin = 0, right = 1, down = stride;
+        switch (rotate) {
+            case 90:  origin = lastRow;           right = -stride; down = 1;       break;
+            case 180: origin = lastRow + lastCol; right = -1;      down = -stride; break;
+            case 270: origin = lastCol;           right = stride;  down = -1;      break;
+        }
+
+        const int cols = p.w / p.scale, rows = p.h / p.scale;
+        dst += (ptrdiff_t)p.y * pitch + (ptrdiff_t)p.x * f.bytesPerPixel;
+        for (int y = 0; y < rows; y++) {
+            olc::Pixel* out = line.data();
+            for (int x = 0; x < cols; x++) {
+                const olc::Pixel c = src[origin + y * down + x * right];
+                for (int k = 0; k < p.scale; k++) *out++ = c;
+            }
+            ConvertRow(line.data(), rowData, p.w, f, true);
+            for (int k = 0; k < p.scale; k++, dst += pitch) std::memcpy(dst, rowData, rowBytes);
+        }
+    }
+
+    // DRZENGINE_FB_ROTATE / DRZENGINE_FB_SCALE; unset or invalid: 0 and 1.
+    static int ReadRotate() {
+        const char* text = std::getenv("DRZENGINE_FB_ROTATE");
+        if (!text || !*text) return 0;
+        char* end = nullptr;
+        const long v = std::strtol(text, &end, 10);
+        if (*end == '\0' && (v == 0 || v == 90 || v == 180 || v == 270)) return (int)v;
+        std::cerr << "PGE Framebuffer: DRZENGINE_FB_ROTATE=" << text
+                  << " ignored, expected 0, 90, 180 or 270" << std::endl;
+        return 0;
+    }
+
+    static int ReadScale() {
+        const char* text = std::getenv("DRZENGINE_FB_SCALE");
+        if (!text || !*text) return 1;
+        char* end = nullptr;
+        const long v = std::strtol(text, &end, 10);
+        if (*end == '\0' && v >= 1 && v <= 64) return (int)v;
+        std::cerr << "PGE Framebuffer: DRZENGINE_FB_SCALE=" << text
+                  << " ignored, expected an integer from 1 to 64" << std::endl;
+        return 1;
+    }
+
 private:
     LinuxFBGPlatform*           platform = nullptr;
     struct _fbg*                fbg_instance = nullptr;
     struct _fbg_fbdev_context*  fbdev = nullptr;   // fbg's device context: fd, mmap, vinfo, finfo
     Format                      format;
     bool                        waitVsync = true;  // cleared by DRZENGINE_FB_NO_VSYNC=1 or a failing ioctl
+    int                         rotate = 0;        // DRZENGINE_FB_ROTATE, degrees clockwise
+    int                         scale = 1;         // DRZENGINE_FB_SCALE
+    std::vector<olc::Pixel>     lineBuffer;        // PresentTransformed() scratch
+    std::vector<uint32_t>       rowBuffer;
+
+    // Off by default: the image then sits unscaled at the device's top-left.
+    bool Transformed() const { return rotate != 0 || scale != 1; }
 
     uint8_t* FrontBuffer() const {
         return fbdev->buffer + fbdev->vinfo.yoffset * fbdev->finfo.line_length +
@@ -398,6 +492,16 @@ public:
                   << (format.layout == Layout::RGB565 ? "RGB565" : format.layout == Layout::XRGB8888 ? "XRGB8888" : "generic layout")
                   << ", line " << fbdev->finfo.line_length << " bytes, vsync "
                   << (waitVsync ? "on" : "off") << std::endl;
+        rotate = ReadRotate();
+        scale  = ReadScale();
+        if (Transformed()) {
+            const olc::vi2d image = ptrPGE->GetScreenSize();
+            const Placement p = Place(image.x, image.y, (int)fbdev->vinfo.xres, (int)fbdev->vinfo.yres, rotate, scale);
+            std::cout << "PGE Framebuffer: image " << image.x << "x" << image.y << " rotated " << rotate
+                      << " clockwise, scale " << p.scale;
+            if (p.scale != scale) std::cout << " (" << scale << " does not fit)";
+            std::cout << ", " << p.w << "x" << p.h << " at " << p.x << "," << p.y << std::endl;
+        }
         // Black out the whole device once: DisplayFrame() only rewrites the
         // region the draw target covers, which can be smaller than the
         // screen. Done here because PGE only calls PrepareDevice() from its
@@ -437,14 +541,20 @@ public:
         drz::FrameStats::Get().vsync.Add(drz::FrameStats::Ms(t0));
         t0 = drz::FrameStats::clock::now();
 #endif
-        const int w = std::min(spr->width, (int)fbdev->vinfo.xres);
-        const int h = std::min(spr->height, (int)fbdev->vinfo.yres);
         const olc::Pixel* src = spr->GetData();
         uint8_t* dst = FrontBuffer();
         const int pitch = (int)fbdev->finfo.line_length;
-        const bool aligned = (reinterpret_cast<uintptr_t>(dst) % 4 == 0) && (pitch % 4 == 0);
-        for (int y = 0; y < h; y++)
-            ConvertRow(src + y * spr->width, dst + y * pitch, w, format, aligned);
+        if (Transformed()) {
+            const Placement p = Place(spr->width, spr->height, (int)fbdev->vinfo.xres,
+                                      (int)fbdev->vinfo.yres, rotate, scale);
+            PresentTransformed(src, spr->width, dst, pitch, p, rotate, format, lineBuffer, rowBuffer);
+        } else {
+            const int w = std::min(spr->width, (int)fbdev->vinfo.xres);
+            const int h = std::min(spr->height, (int)fbdev->vinfo.yres);
+            const bool aligned = (reinterpret_cast<uintptr_t>(dst) % 4 == 0) && (pitch % 4 == 0);
+            for (int y = 0; y < h; y++)
+                ConvertRow(src + y * spr->width, dst + y * pitch, w, format, aligned);
+        }
 #ifdef DRZENGINE_FRAME_STATS
         drz::FrameStats::Get().present.Add(drz::FrameStats::Ms(t0));
         drz::FrameStats::Get().EndFrame();

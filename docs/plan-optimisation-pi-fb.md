@@ -45,6 +45,7 @@
 | 1.2 | Vsync explicite, mesurable, désactivable                       | 1   | drzengine    | 🔧 appliqué (l'ioctl passe sous QEMU mais n'y bloque pas ; l'attente réelle reste à voir sur le Pi) |
 | 1.3 | Page flipping (`FBIOPAN_DISPLAY`) ou tampon intermédiaire      | 1   | drzengine    | ⏳ décision (variante (c) en place, voir §5.3) |
 | 1.4 | Retrait de `lib/fb` (fbgraphics)                               | 1   | drzengine    | ⏳ décision |
+| 1.5 | Rotation et agrandissement (`DRZENGINE_FB_ROTATE`, `DRZENGINE_FB_SCALE`) | 1 | drzengine | 🔧 appliqué (2026-12-30, éteint par défaut ; à voir sur la uConsole) |
 | 2.0 | `GetPixelBuffer()` nul hors mode `NORMAL`                      | 2   | drzengine    | 🔧 appliqué (`--verify` identique) |
 | 2.1 | `FillRect` : spans ligne par ligne (`NORMAL`, `MASK`, `ALPHA`)  | 2   | drzengine    | 🔧 appliqué (`--verify` + 4000 cas vs PGE) |
 | 2.2 | `DrawSprite` / `DrawPartialSprite` : blit ligne par ligne      | 2   | drzengine    | 🔧 appliqué (`--verify` + 4000 cas vs PGE) |
@@ -682,6 +683,14 @@ Relevé système (0.4) :
 
 ## 12. Journal
 
+- **2026-12-30** — 1.5, hors optimisation : rotation et agrandissement de
+  l'image, demandés pour la uConsole (CM4, `/dev/fb0` 720×1280 RGB565, écran
+  physiquement en hauteur). Chemin séparé (`PresentTransformed`), la boucle
+  par défaut est inchangée. Preuves x86, sur un fichier à la place de
+  `/dev/fb0` : sortie par défaut identique à l'octet à `10ab397`, 60
+  combinaisons identiques à une référence indépendante, sans erreur ASan ni
+  UBSan. Coût x86 `-O2` en RAM : 0,066 ms par défaut, 0,127 ms tourné,
+  0,27 ms tourné et agrandi 3 fois. Rien de mesuré sur ARM.
 - **2026-09-15** — Premier lot appliqué sans le Pi (hors réseau), état
   précédent taggé `checkpoint-beforefbplan` (drzengine `e55ff0c`, vanassistant
   `0dc75f6`). Baselines x86 (`widgetbench --dump/--json`, `gfx3dbench`)
